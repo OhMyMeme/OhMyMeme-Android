@@ -144,11 +144,11 @@ Android/data/com.ohmymeme.app/
 - 右上角 badge：GIF / WebP（动图）/ 隐写导入（`fromStego==1`），`bg_badge.xml` 蓝底圆角
 - **云行分支**（`meme.cloud`）：点击直接交 `onItemClick`（整理模式不勾选、不发起分享前置；下载中点击被吞防重复触发）、长按吞掉（不弹菜单不启动拖拽），隐藏右上「⋯」按钮 / 勾选徽标 / 拖拽 handle，左下角 `tv_cloud_badge` 云朵图标角标（`ic_cloud` 白色描边 24dp + `bg_cloud_badge` 半透明黑圆底，18dp + 3.5dp padding，对齐桌面端 `.cloud-badge`）；缩略图走 `Thumbnailer.cloudThumbBitmap`（`thumbnails/{sha256}.webp`，缺则占位），动图不预解码播放
 - **下载遮罩与退场动画**：整卡 `cloud_mask`（`bg_cloud_mask` 半透明黑 8dp 圆角 + 「下载中…」，`item_meme.xml` 置于最顶层）；下载状态存 `MemeGridAdapter` 伴生对象 `downloadingIds`（跨 reloadData 重建 adapter 不丢，bind 时按 `meme.cloud && downloadingIds.contains(id)` 显隐并 `clipBounds=null` 复位）；`setDownloading(id, active)` 增删 + `notifyItemChanged`，`wipeDownloadingMask(id, onWiped)` 用 `ValueAnimator` 驱动 `clipBounds = Rect(0, top, w, h)` 自上而下 0.40s 擦除退场（holder 不可见时直接回调），动画结束清状态并回调 MainActivity 刷新+分享；下载失败即时摘遮罩
-- 卡片主体的长按回调 `onLongClick` 由 MainActivity 弹 PopupMenu；主体点击继续分享
 
 ### 网格刷新与滚动保持（MainActivity.reloadData）
-- 视图标识 `keyword|collectionId|tags|sortOrder` 未变说明只是数据刷新，用 `ScrollAnchor`（首可见行表情 id + 相对内容区顶端偏移）复位滚动；变化（切筛选/排序）才回顶部。重建 adapter 会丢滚动状态，须 `scrollToPositionWithOffset` 复位，id 已删除时退回行号
-- 点击卡片分享只在最近使用视图（顺序会变）或侧栏可见（计数刷新）时触发刷新，其余视图不重载，避免打断滚动与延迟分享面板
+- 视图标识 `viewKeyOf`（标签按 `长度:内容` 编码防撞车）未变即刷新，用 `ScrollAnchor`（首可见行文件名 + 相对内容区偏移）复位，重建 adapter 会丢滚动状态；云行 id 随清单漂移故按文件名，缺失退回行号
+- 被点击的表情移到最近使用首位，锚点须跳过它，否则位置 0 的负偏移失效回顶部
+- 分享仅最近使用视图或侧栏可见时重载，可见性在落库回调里现取；收起置 `sidebarBarsDirty`，展开（`animateSidebar`）先补刷再滑动
 
 ### 长按右键菜单（MainActivity.kt）
 - `menu/menu_meme.xml`：重命名 / 收藏（标题随状态切换）/ 打标签 / 添加分组 / 加入小分组（仅查看具体分组时显示）/ 从分组移除 / 从最近使用中删除 / 删除（红），对齐桌面端 webui 右键菜单
@@ -158,7 +158,7 @@ Android/data/com.ohmymeme.app/
 
 ### 分组胶囊过滤（MainActivity.kt）
 - 顶栏标签行（`rv_tags`）点击标签过滤表情：多选叠加（`activeTags`，全含匹配 `memeIdsWithAllTags`），再次点击取消；选中态由 `ChipAdapter.activeItems` 控制（accent 色 + active 背景）
-- 分组/收藏/未分类过滤走左侧抽屉侧栏（`sidebar_panel` 包 `rv_sidebar`，`SidebarTreeAdapter`，`SidebarRow(entry,depth,expanded)` 平铺树，箭头展开收起、整行单选切换 `activeCollectionId`，默认收起），再次点击取消；**滑动手势**：收起时从 start 边（LTR 左缘 / RTL 右缘，≤16dp）向 end 边滑 ≥64dp 展开，展开时反向滑 ≥64dp 收起（均要求水平主导），`dispatchTouchEvent` 仅观察不拦截子视图，触发后给子视图补发 CANCEL 并吞掉 UP；**抽屉式开合**：`animateSidebar` 只做 `translationX` 位移 + `sidebar_scrim` 淡入（180ms，`PathInterpolator(0.2,0.8,0.2,1)`），不改布局尺寸（早期 `layout_weight` 插值逐帧重排掉帧），故覆盖网格而非常驻挤压；`sidebarOffset` 按比例记录位移，RTL 与动画中改宽度（旋转/分屏）自动按新宽度换算；换向前先清空 `sidebarAnimator` 再 cancel，防旧回调提前 finish；返回键先收抽屉（`OnBackPressedCallback`）
+- 分组/收藏/未分类过滤走左侧抽屉侧栏（`sidebar_panel` 包 `rv_sidebar`，`SidebarTreeAdapter`，`SidebarRow(entry,depth,expanded)` 平铺树，箭头展开收起、整行单选切换 `activeCollectionId`，默认收起），再次点击取消；**滑动手势**：收起时从 start 边（LTR 左缘 / RTL 右缘，≤16dp）向 end 边滑 ≥64dp 展开，展开时反向滑 ≥64dp 收起（均要求水平主导），`dispatchTouchEvent` 仅观察不拦截子视图，触发后给子视图补发 CANCEL 并吞掉 UP；**抽屉式开合**：`animateSidebar` 只做 `translationX` 位移 + `sidebar_scrim` 淡入（180ms，`PathInterpolator(0.2,0.8,0.2,1)`），不改布局尺寸，故覆盖网格而非常驻挤压；`sidebarOffset` 按比例记录位移，RTL 与动画中改宽度（旋转/分屏）自动按新宽度换算；换向前先清空 `sidebarAnimator` 再 cancel，防旧回调提前 finish；返回键先收抽屉（`OnBackPressedCallback`）
 - `ChipAdapter` 泛型化（TAG 用 `String`，COLLECTION 用 `CollectionEntry(id,name,count,hasChildren)`），分组胶囊带数量，label 显示 `名称 (count)`；有子分组时追加 `▼`
 - 系统分组：收藏夹 `-2`（`favoriteOnly`）、最近使用 `-3`（`getRecent`）、未分类 `-4`（`uncategorizedOnly`，受 `ConfigStore` 的 `show_uncategorized` 控制且仅在计数 > 0 时显示，对齐桌面端 `webui.py` 系统分组），与桌面端 `get_collections` 一致
 - 过滤与关键词叠加后走 `MemeDb.search(keyword, tags, collectionId, favoriteOnly, offset, limit)`；收藏夹走 `favoriteOnly`，最近使用走 `getRecent`，无过滤时 `getAll`。`collectionId != null` 时 ORDER BY 按 `meme_collections.sort_order`（子查询）排序，与桌面端分组内排序一致
@@ -194,7 +194,7 @@ Android/data/com.ohmymeme.app/
 - 拖拽排序已融入整理模式：整理模式下拖拽 handle 始终可见可拖拽，tap=选中，handle=排序，共存不互斥
 - 仅当关键词为空、当前为全局视图或正数真实分组，且网格至少有 2 张卡片时，卡片左上拖拽手柄显示并允许排序
 - 搜索中，以及收藏夹 `-2`、最近使用 `-3`、未分类 `-4` 视图均隐藏手柄且不得重排
-- `ItemTouchHelper` 的 `SortCallback.isLongPressDragEnabled()` 返回 false。仅手柄按下后拖动可调用 `startDrag`；卡片主体点击继续分享，主体长按继续打开右键菜单
+- `ItemTouchHelper` 的 `SortCallback.isLongPressDragEnabled()` 返回 false。仅手柄按下后拖动可调用 `startDrag`；主体长按发起拖拽
 - `clearView` 落库：`activeCollectionId > 0` 时 `reorderCollectionMembers(cid, ids)`，否则 `reorderMemes(ids)`，与桌面端 `reorder_collection_members`/`reorder_memes` 一致
 - `MemeGridAdapter` 持有可变 `items`，`move(from,to)` 用 `notifyItemMoved`，`currentIds()` 供落库取序
 
@@ -307,7 +307,7 @@ Android/data/com.ohmymeme.app/
 - 单测：`GifEncoderTest`（256 色内逐字节精确、灰度精确、跨边界稳定性）、`GifStegoEncodeTest`（RGB/L/RGBA 差值与 FULL 全图 encode→decode 逐字节还原，FULL 用「极小 origBytes + 大差值」保证选中）、`WebpAnimTest`、`GifEncoderAnimatedTest`（动画头/GCE/子块遍历）、`NameSorterTest`
 
 ### 已实现
-- 主界面 / 设置页暗色 UI 复刻 + 桌面端布局复刻（顶栏折叠按钮 + logo + 图标、搜索框独立一行、标签行、左侧分组树抽屉侧栏 `rv_sidebar` 默认收起、展开时覆盖网格）
+- 主界面 / 设置页暗色 UI 复刻 + 桌面端布局复刻（顶栏折叠按钮 + logo + 图标、搜索框独立一行、标签行、左侧分组树侧栏 `rv_sidebar`（抽屉式，默认收起））
 - 存储层：路径、SQLite 数据库、JSON 配置 + 密钥加密
 - 缓存扫描、SAF 导入（20MiB/2560px 上限，ImportOutcome/ImportResult 汇总）、缩略图生成
 - 主界面下拉刷新：`activity_main.xml` 的 `swipe_refresh`（SwipeRefreshLayout）包住网格 RecyclerView（空状态/整理底栏仍为兄弟层），`MainActivity.setupSwipeRefresh` 绑定监听 → `rescanCache(pullRefresh=true)` 复用缓存扫描 + `reloadData`，回主线程收起指示器；「更多」菜单已移除刷新项，仅保留上传/下载
@@ -316,7 +316,6 @@ Android/data/com.ohmymeme.app/
 - 首次设置向导（`SetupGuideActivity` 5 步：欢迎/存储/复制/云同步/完成，替换原首启 AlertDialog）
 - 版本更新检查（GitHub Releases API，列表路径跳过 draft/prerelease/nightly/beta/rc 只推正式版；24h TTL 启动自动检查）
 - GIF 动图播放（`auto_play_gif` 开关控制，WebP 动图亦支持）
-- 长按右键菜单（重命名/收藏/打标签/添加分组（两段式）/从最近使用中删除/删除）
 - 云端同步（FTP/S3/R2/WebDAV + meme-index.json 清单 push/pull/test/status/清理云端孤儿；S3 兼容阿里云 OSS：V2 签名 + 虚拟主机寻址，设置页可切换 V4/AWS 标准）；同步清单可分别关闭标签/分组/收藏写入（关闭标签或分组前弹确认框）；WebDAV 测试连接遇自签名证书弹「服务器证书不受信任」确认，继续则保存 `webdav_allow_insecure=true` 并重试，设置页可随时关闭该开关
 - 最近使用记录：点击网格卡片 `recordUse` 记入 recent_uses（受 `record_recent_use` 开关控制），最近使用分组自动刷新
 - 启动自动同步：MainActivity 启动读 `sync_auto_sync`/`sync_auto_fetch_index` 配置，后台执行 pull/checkSyncStatus
@@ -329,7 +328,7 @@ Android/data/com.ohmymeme.app/
 - 分组管理：长按分组胶囊重命名/删除（成员移回上层），最近使用分组「清空最近使用」
 - 标签系统：`promptEditTags` 对话框搜索/点选/回车新建标签，`setMemeTags` 孤儿标签清理；标签行多选叠加过滤（`memeIdsWithAllTags`），对齐桌面端 TagEditor + App.vue 标签栏
 - 整理模式（多选批量操作）：顶栏整理图标进入，点击卡片勾选 + 底部操作栏「已选 n 项 / 全选 / 取消 / 批量删除 / 加入分组 / 打标签」（批量打标签为追加模式，单张仍覆盖），`MemeDb.deleteMemes` 单事务批量删 + 物理文件与缩略图清理；整理模式下拖拽 handle 始终可见可拖拽，tap=选中/handle=排序共存
-- 拖拽排序：已融入整理模式。仅在空搜索、全局或正数真实分组且至少 2 张卡片时，卡片左上手柄显示并允许排序。卡片主体点击分享、长按打开菜单，搜索/收藏夹/最近使用/未分类隐藏手柄；全局 `reorderMemes` / 分组内 `reorderCollectionMembers` 落库
+- 拖拽排序：已融入整理模式。仅在空搜索、全局或正数真实分组且至少 2 张卡片时，卡片左上手柄显示并允许排序。卡片主体点击分享、长按发起拖拽，搜索/收藏夹/最近使用/未分类隐藏手柄；全局 `reorderMemes` / 分组内 `reorderCollectionMembers` 落库
 - 点击分享：点击网格卡片经 FileProvider（`file_paths.xml` 缓存路径）把原图复制到内部 cache 后用 `ACTION_SEND` 打开系统分享（微信/QQ 等），同时 `recordUse` 记最近使用；分享前按设置页「复制处理」模式处理超限静态图（见下方「复制处理」小节）
 - 复制处理（GifEncoder + GifStego.encode + MemeCopyProcessor）：模式 4（默认，`copy_resize_mode=4`）仅把原图字节复制为 `cacheDir/share_gif/{stem}.gif`（后缀改为 GIF、内容不变，动图/静态均适用，文件名主体保持原样，接收方可直接当 GIF 发送）；模式 1/2/3 对应桌面端 `clipboard_util.py` `convert_image_mode_1/2/3` —— 超过 `copy_resize_max` 上限的静态图在分享前按模式 1 缩放 WebP(q90) / 模式 2 转普通 GIF(256 色) / 模式 3 转隐写 GIF（基座 GIF + STG3 写入原图数据，可无损还原）；动图/未超限/处理失败回退原图直发；`copy_avoid_webp` 开启后动图 WebP 不转 GIF 直发、静态 WebP 走 PNG/JPG 输出（见上方「复制处理」小节）
 - 备份与恢复（`BackupManager`）：设置页「备份数据」导出单 ZIP（meta + memes.db（`MemeDb.checkpoint` 先 WAL checkpoint）+ config.json + cache/ 全量 + thumbnails/）；「恢复数据」经 staging 解包校验（拒绝 `..`/绝对路径）后关库替换 DB、替换 config 并 `ConfigStore.reload`、SAF/真实路径双模迁移 cache/thumbnails，覆盖前弹确认框，完成后回设置页触发 `RESULT_OK` 刷新
@@ -344,6 +343,6 @@ Android/data/com.ohmymeme.app/
 - 局域网互联：设置页「局域网互联」区块连接电脑端 `lan.py`，支持扫描发现/配对（发送设备信息待电脑端确认）/IP:端口 直连/拉取/上传/配置双向同步（弹窗确认）/密钥同步（电脑端 `allow_secret_config` 开关开启时动态显示，弹窗警告后同步）；拉取后同步分组（递归子集合）+ 标签
 - 「未分类」分组：顶栏胶囊显示未加入任何分组的表情（虚拟分组 `-4`，`MemeDb.search`/`count` 的 `uncategorizedOnly` 参数对应桌面端 `uncategorized_only`），计数 > 0 才显示、清零自动隐藏并退出视图；负数 id 使拖拽排序/长按分组菜单自动禁用；`CloudSync` 清单仅遍历真实 `collections` 表不受影响；设置页「显示『未分类』分组」开关（`show_uncategorized`，默认开，对齐桌面端 `config.py`/`settings.html`）
 - 控制中心快捷按钮：`QuickTileService`（`TileService`，manifest 声明 `BIND_QUICK_SETTINGS_TILE` + `quick_settings_tile.xml` 磁贴图标 `ic_qs_tile`），`onClick` 打开 MainActivity（锁屏先 `unlockAndRun`）；设置页「快捷开关」区块 + 「添加到控制中心」按钮弹添加指引（系统磁贴需用户在快捷设置编辑面板手动添加）
-- 长按拖拽发送（相册式）：`MemeGridAdapter` 长按卡片直接回调 `onDragStart` → `MainActivity.startGlobalDrag`：`materializeDragFile`（SAF 先 `stor.copyTo(cacheDir)` 物化，统一临时文件路径）→ `FileProvider.getUriForFile` → `ClipData.newUri` → `itemView.startDragAndDrop(DRAG_FLAG_GLOBAL or DRAG_FLAG_GLOBAL_URI_READ)` 跨应用拖入微信/QQ，同时 `recordUse`；`ACTION_DRAG_ENDED` 且未被接收（`!e.result`）时回调 `onDragFailed` 弹原右键菜单兜底；卡片右上角 `btn_meme_menu`（「⋯」）点击回调 `onMenuClick` 打开 `showMemeMenu`；注意鸿蒙/Huawei 上 `TYPE_APPLICATION_OVERLAY` 无法发起全局拖拽，因此拖拽必须由 Activity 窗口内的视图发起（曾用悬浮窗方案失败后改为相册式）；跨应用拖拽需真机验证（接收方是否支持图片拖放，失败有菜单兜底）
+- 长按拖拽发送（相册式）：`MemeGridAdapter` 长按卡片直接回调 `onDragStart` → `MainActivity.startGlobalDrag`：`materializeDragFile`（SAF 先 `stor.copyTo(cacheDir)` 物化，统一临时文件路径）→ `FileProvider.getUriForFile` → `ClipData.newUri` → `itemView.startDragAndDrop(DRAG_FLAG_GLOBAL or DRAG_FLAG_GLOBAL_URI_READ)` 跨应用拖入微信/QQ，同时 `recordUse`；`ACTION_DRAG_ENDED` 且未被接收（`!e.result`）时回调 `onDragFailed` 弹原右键菜单兜底；卡片右上角 `btn_meme_menu`（「⋯」）点击回调 `onMenuClick` 打开 `showMemeMenu`；鸿蒙/Huawei 上悬浮窗无法发起全局拖拽，必须由 Activity 内视图发起；跨应用拖拽需真机验证（接收方是否支持图片拖放，失败有菜单兜底）
 - 云端直接使用（`cloud_direct`，默认开）：`ConfigStore` 新增 `cloud_direct`/`cloud_thumb_auto_push`，`Meme.kt` 新增 `cloud` 字段；`MainActivity.startCloudDirect` 启动先用清单缓存合并渲染云行（`reloadData` 默认视图走 `mergeCloudOrder`），后台刷新 `cloud-index.json` 清单重载，`syncExecutor` 依次预取云端缩略图与补传本地缩略图；点击云卡片 `downloadCloudMeme` 下载（先 `setDownloading` 显示整卡 `cloud_mask` 遮罩防重复点击）→ SHA-256/大小/尺寸校验 → 按清单文件名入库 → 后补标签/分组/收藏 → 成功经 `wipeDownloadingMask` 遮罩自上而下退场动画后刷新网格并自动走分享链路（失败即时摘遮罩）；长按云卡片/菜单/整理模式勾选/拖拽排序持久化均过滤负 id 云行（`id > 0`），设置页两个开关 + 首配存储类型「开启/关闭」确认弹窗；单测 `CloudDirectTest`（8 例：合并顺序、差集安全校验、标签/分组/收藏回填、负 id、清单序、sha 校验、默认键）
 - 从手机QQ缓存导入（Shizuku）：导入菜单第三项从占位 Toast 改为完整链路 —— Shizuku 权限三态（`ShizukuBridge`）→ 扫描候选根（`QqCacheImporter.scan`，QQ_Favorite/chatpic/表情缓存，跳过 `.nomedia`）→ 目录/文件双栏可视化勾选（`dialog_qq_import.xml`：搜索、全选/清空、目录已选计数）→「导入」入表情库或「转存到…」SAF 写入用户所选目录，进度复用共享 `SyncProgressDialog`
