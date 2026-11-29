@@ -72,6 +72,14 @@ class MainActivity : AppCompatActivity() {
     private val syncTransferHandler = Handler(Looper.getMainLooper())
     private val selectedIds = mutableSetOf<Long>()
     private var latestReloadId = 0L
+    /** 上次渲染网格时的视图标识，相同则说明只是数据刷新，需要保持滚动位置 */
+    private var renderedViewKey: String? = null
+    /** 侧栏收起期间记录过最近使用，展开时需补刷一次计数 */
+    private var sidebarBarsDirty = false
+    /** 刷新待定的锚点跳过文件名：刷新被后续刷新取代时由接替者沿用（该卡片会移到最近使用首位） */
+    private var pendingAnchorSkipFilename: String? = null
+    /** 上一次刷新登记的锚点：布局还没消费就又刷新时，按身份在新列表里重新解析，避免按旧行号错位 */
+    private var pendingScrollAnchor: ScrollAnchor? = null
     private var qqExportEntries: List<QqCacheImporter.Entry> = emptyList()
     private var sidebarSwipeActive = false
     private var sidebarSwipeClosing = false
@@ -484,11 +492,12 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** 按当前排序模式对展示列表排序（本地+云混合行均参与） */
-    private fun applySortOrder(rows: List<Meme>, collectionId: Long?): List<Meme> {
-        val mode = ConfigStore.get(this).optString("sort_mode", "")
-            .takeIf { it in SORT_MODES } ?: ""
-        if (mode.isEmpty()) return rows
+    /** 当前生效的排序模式：视图标识与排序必须取自同一来源，避免配置变更后仍沿用旧锚点 */
+    private fun currentSortMode(): String =
+        ConfigStore.get(this).optString("sort_mode", "manifest").takeIf { it in SORT_MODES } ?: "manifest"
+
+    /** 按给定排序模式对展示列表排序（本地+云混合行均参与） */
+    private fun applySortOrder(rows: List<Meme>, collectionId: Long?, mode: String): List<Meme> {
         val nameOf = { m: Meme -> m.originalName.ifEmpty { m.filename.substringBeforeLast('.') } }
         if (mode == "name_asc" || mode == "name_desc") {
             val cmp = Comparator<Meme> { a, b -> NameSorter.compare(nameOf(a), nameOf(b)) }
@@ -697,6 +706,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+        sidebarBarsDirty = false
     }
 
     private fun toggleSidebar() = animateSidebar(!sidebarOpen)
@@ -714,6 +724,8 @@ class MainActivity : AppCompatActivity() {
         sidebarBackCallback.isEnabled = opening
         findViewById<ImageView>(R.id.btn_sidebar)
             .setImageResource(if (opening) R.drawable.ic_close else R.drawable.ic_sidebar)
+        // 收起期间记录过最近使用，展开时先补刷计数再滑动，避免滑入后看到旧值再跳一次
+        if (opening && sidebarBarsDirty) reloadBars()
         applySidebarWidth()
         // 先清引用再取消：ValueAnimator.cancel() 同步回调 onAnimationEnd，
         // 若引用仍在，旧回调会通过身份检查并 finish，提前掐掉刚起的过渡
@@ -1207,11 +1219,29 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun reloadData() {
+    /**
+     * 当前视图的身份：关键词/分组/标签/排序都参与，用于区分「数据刷新」与「换视图」。
+     * 标签按 `长度:内容` 逐条拼接（netstring 风格），避免单个标签 `a, b` 与 `a`+`b` 编码后相同。
+     */
+    private fun viewKeyOf(keyword: String, collectionId: Long?, tags: List<String>, sortMode: String): String {
+        val key = StringBuilder()
+        key.append(keyword.length).append(':').append(keyword).append('|')
+        key.append(collectionId ?: "none").append('|')
+        tags.sorted().forEach { key.append(it.length).append(':').append(it) }
+        key.append('|').append(sortMode)
+        return key.toString()
+    }
+
+    private fun reloadData(anchorSkipFilename: String? = null) {
         reloadBars()
         val keyword = currentKeyword
         val collectionId = activeCollectionId
         val tags = activeTags.toList()
+        val sortMode = currentSortMode()
+        val viewKey = viewKeyOf(keyword, collectionId, tags, sortMode)
+        // 本次刷新可能被后续刷新取代（latestReloadId），跳过项须交给接替的刷新继续生效
+        val skipFilename = anchorSkipFilename ?: pendingAnchorSkipFilename
+        pendingAnchorSkipFilename = skipFilename
         latestReloadId += 1
         val reloadId = latestReloadId
         executor.execute {
@@ -1262,11 +1292,24 @@ class MainActivity : AppCompatActivity() {
                     )
                 }
             }
-            val rows = applySortOrder(display, collectionId)
+            val rows = applySortOrder(display, collectionId, sortMode)
             runOnUiThread {
                 if (reloadId != latestReloadId) return@runOnUiThread
+                // 本次是最新刷新，跳过项已消费，后续刷新不必再跳过
+                pendingAnchorSkipFilename = null
+                // 配置可能被恢复备份等外部路径改写，缓存值与图标随之对齐
+                if (sortOrder != sortMode) {
+                    sortOrder = sortMode
+                    updateSortOrderUi()
+                }
                 findViewById<RecyclerView>(R.id.rv_memes).let { rv ->
-                    rv.layoutManager = GridLayoutManager(this, 3)
+                    // 过滤条件未变说明只是数据刷新（记录最近使用/改名/收藏等），保留滚动位置；
+                    // 过滤条件变化才回到顶部。重建 adapter 会丢弃 RecyclerView 的滚动状态，必须手动复位。
+                    val sameView = viewKey == renderedViewKey
+                    val pinned = if (sameView) rv.scrollAnchor(skipFilename) else null
+                    if ((rv.layoutManager as? GridLayoutManager)?.spanCount != 3) {
+                        rv.layoutManager = GridLayoutManager(this, 3)
+                    }
                     rv.setPadding(12, 12, 12, if (manageMode) 76 else 12)
                     (rv.getTag(R.id.tag_sort_helper) as? ItemTouchHelper)?.attachToRecyclerView(null)
                     rv.setTag(R.id.tag_sort_helper, null)
@@ -1279,6 +1322,22 @@ class MainActivity : AppCompatActivity() {
                         onDragFailed = { anchor, meme -> showMemeMenu(anchor, meme) }
                     }
                     rv.adapter = adapter
+                    // 同视图连续刷新时布局还没消费上一次的请求，此时按身份在新列表里重新解析，
+                    // 直接沿用旧行号会把视口摆到另一张卡片上；列表为空则丢弃待恢复锚点
+                    val anchor = if (adapter.itemCount > 0) {
+                        pinned ?: pendingScrollAnchor?.takeIf { sameView }
+                    } else null
+                    if (anchor != null) {
+                        rv.restoreScrollAnchor(anchor, adapter)
+                        pendingScrollAnchor = anchor
+                    } else {
+                        // 没有可恢复的锚点（换视图、或空列表）就显式回顶部：
+                        // scrollToPosition* 只是登记待处理位置，下次布局才消费，
+                        // 且换 adapter 不会清掉已登记的旧位置，否则新视图会停在上一视图的锚点
+                        rv.scrollToPosition(0)
+                        pendingScrollAnchor = null
+                    }
+                    renderedViewKey = viewKey
                     val helper = ItemTouchHelper(SortCallback(adapter, collectionId))
                     adapter.onReorderStart = { holder -> helper.startDrag(holder) }
                     helper.attachToRecyclerView(rv)
@@ -1288,6 +1347,44 @@ class MainActivity : AppCompatActivity() {
                     if (rows.isEmpty()) View.VISIBLE else View.GONE
             }
         }
+    }
+
+    /**
+     * 重建 adapter 后复位滚动用的锚点：按身份找回同一张卡片，行已被删除时退回行号，
+     * 保证插入/删除后视口不移动。身份对本地行取 id，云行 id 由清单位置派生（清单增删一条就整体错位），
+     * 故云行退回文件名，同名行也不会认错卡片。
+     */
+    private data class ScrollAnchor(val position: Int, val offset: Int, val key: String)
+
+    /**
+     * 取首屏可见行的锚点。`skipFilename` 用于最近使用视图：被点击的表情会移到第一位，
+     * 拿它当锚点会得到位置 0 且负偏移无法生效（回弹到顶部），改为锚定另一张未移动的可见卡片。
+     */
+    private fun RecyclerView.scrollAnchor(skipFilename: String? = null): ScrollAnchor? {
+        val lm = layoutManager as? GridLayoutManager ?: return null
+        val grid = adapter as? MemeGridAdapter ?: return null
+        val first = lm.findFirstVisibleItemPosition()
+        if (first == RecyclerView.NO_POSITION) return null
+        var index = first
+        while (index <= lm.findLastVisibleItemPosition()) {
+            val item = grid.itemAt(index)
+            if (item != null && item.filename != skipFilename) {
+                val view = lm.findViewByPosition(index) ?: return null
+                return ScrollAnchor(index, view.top - paddingTop, grid.anchorKeyOf(item))
+            }
+            index++
+        }
+        // 可见范围内只剩被跳过的那一行：退回行号锚点
+        val view = lm.findViewByPosition(first) ?: return null
+        return ScrollAnchor(first, view.top - paddingTop, "")
+    }
+
+    private fun RecyclerView.restoreScrollAnchor(anchor: ScrollAnchor, adapter: MemeGridAdapter) {
+        if (adapter.itemCount <= 0) return
+        val lm = layoutManager as? GridLayoutManager ?: return
+        val byKey = if (anchor.key.isNotEmpty()) adapter.positionOfAnchorKey(anchor.key) else -1
+        val pos = if (byKey >= 0) byKey else anchor.position.coerceIn(0, adapter.itemCount - 1)
+        lm.scrollToPositionWithOffset(pos, anchor.offset)
     }
 
     private fun showMemeMenu(anchor: View, meme: Meme) {
@@ -1610,10 +1707,21 @@ class MainActivity : AppCompatActivity() {
         if (!ConfigStore.get(this).optBoolean("record_recent_use", true)) return
         executor.execute {
             MemeDb.get(this).recordUse(meme.id)
-            val recentEmpty = activeCollectionId == COLLECTION_RECENT && MemeDb.get(this).getRecent(1).isEmpty()
+            val recentEmpty = MemeDb.get(this).getRecent(1).isEmpty()
             runOnUiThread {
-                if (recentEmpty) activeCollectionId = null
-                reloadData()
+                // 落库期间用户可能已切到最近使用视图、或展开侧栏，判断须在回调里现取
+                val inRecentView = activeCollectionId == COLLECTION_RECENT
+                if (inRecentView && recentEmpty) activeCollectionId = null
+                val sidebarVisible = findViewById<RecyclerView>(R.id.rv_sidebar)?.isShown == true
+                when {
+                    // 只有依赖最近使用的视图才需要重建网格（顺序/内容会变），
+                    // 其余视图点卡片后不刷新，避免重建 adapter 打断滚动、闪缩略图、延迟分享面板。
+                    // 被点击的表情会移到最近使用首位，锚点须跳过它，改用其它未移动的可见卡片
+                    inRecentView -> reloadData(anchorSkipFilename = meme.filename)
+                    sidebarVisible -> reloadBars()
+                    // 侧栏收起时看不到计数：记脏，展开时再补刷新
+                    else -> sidebarBarsDirty = true
+                }
             }
         }
     }

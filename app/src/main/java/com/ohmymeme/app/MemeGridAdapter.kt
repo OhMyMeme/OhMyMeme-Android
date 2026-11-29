@@ -50,6 +50,15 @@ class MemeGridAdapter(
 
     fun itemsByIds(ids: Collection<Long>): List<Meme> = items.filter { ids.contains(it.id) }
 
+    fun itemAt(position: Int): Meme? = items.getOrNull(position)
+
+    /** 锚点身份：本地行用稳定 id，云行 id 随清单位置漂移，故退回文件名 */
+    fun anchorKeyOf(meme: Meme): String =
+        if (meme.id > 0) "id:${meme.id}" else "file:${meme.filename}"
+
+    fun positionOfAnchorKey(key: String): Int =
+        items.indexOfFirst { anchorKeyOf(it) == key }
+
     /** 云端下载状态用伴生对象，跨 adapter 实例（reloadData 重建）保持遮罩与防连点 */
     fun setDownloading(id: Long, active: Boolean) {
         if (active) downloadingIds.add(id) else downloadingIds.remove(id)
