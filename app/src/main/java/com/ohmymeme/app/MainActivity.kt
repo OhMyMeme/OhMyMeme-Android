@@ -1305,7 +1305,13 @@ class MainActivity : AppCompatActivity() {
                         onDragFailed = { anchor, meme -> showMemeMenu(anchor, meme) }
                     }
                     rv.adapter = adapter
-                    pinned?.let { rv.restoreScrollAnchor(it, adapter) }
+                    if (pinned != null) {
+                        rv.restoreScrollAnchor(pinned, adapter)
+                    } else {
+                        // 换视图须显式回顶部：scrollToPosition* 只是登记待处理位置，下次布局才消费，
+                        // 且换 adapter 不会清掉已登记的旧位置，否则新视图会停在上一视图的锚点
+                        rv.scrollToPosition(0)
+                    }
                     renderedViewKey = viewKey
                     val helper = ItemTouchHelper(SortCallback(adapter, collectionId))
                     adapter.onReorderStart = { holder -> helper.startDrag(holder) }

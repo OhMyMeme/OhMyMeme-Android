@@ -146,7 +146,7 @@ Android/data/com.ohmymeme.app/
 - **下载遮罩与退场动画**：整卡 `cloud_mask`（`bg_cloud_mask` 半透明黑 8dp 圆角 + 「下载中…」，`item_meme.xml` 置于最顶层）；下载状态存 `MemeGridAdapter` 伴生对象 `downloadingIds`（跨 reloadData 重建 adapter 不丢，bind 时按 `meme.cloud && downloadingIds.contains(id)` 显隐并 `clipBounds=null` 复位）；`setDownloading(id, active)` 增删 + `notifyItemChanged`，`wipeDownloadingMask(id, onWiped)` 用 `ValueAnimator` 驱动 `clipBounds = Rect(0, top, w, h)` 自上而下 0.40s 擦除退场（holder 不可见时直接回调），动画结束清状态并回调 MainActivity 刷新+分享；下载失败即时摘遮罩
 
 ### 网格刷新与滚动保持（MainActivity.reloadData）
-- 视图标识 `viewKeyOf`（标签按 `长度:内容` 编码防撞车）未变即刷新，用 `ScrollAnchor`（首可见行文件名 + 相对内容区偏移）复位，重建 adapter 会丢滚动状态；云行 id 随清单漂移故按文件名，缺失退回行号
+- 视图标识 `viewKeyOf`（标签按 `长度:内容` 编码防撞车）未变即刷新，用 `ScrollAnchor`（首可见行文件名 + 相对内容区偏移）复位，重建 adapter 会丢滚动状态；云行 id 随清单漂移故按文件名，缺失退回行号；换视图显式 `scrollToPosition(0)` 覆盖待处理位置
 - 被点击的表情移到最近使用首位，锚点须跳过它，否则位置 0 的负偏移失效回顶部
 - 分享仅最近使用视图或侧栏可见时重载，可见性在落库回调里现取；收起置 `sidebarBarsDirty`，展开（`animateSidebar`）先补刷再滑动
 
