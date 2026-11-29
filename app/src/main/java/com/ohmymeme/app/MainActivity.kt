@@ -76,6 +76,8 @@ class MainActivity : AppCompatActivity() {
     private var renderedViewKey: String? = null
     /** 侧栏收起期间记录过最近使用，展开时需补刷一次计数 */
     private var sidebarBarsDirty = false
+    /** 刷新待定的锚点跳过文件名：刷新被后续刷新取代时由接替者沿用（该卡片会移到最近使用首位） */
+    private var pendingAnchorSkipFilename: String? = null
     private var qqExportEntries: List<QqCacheImporter.Entry> = emptyList()
     private var sidebarSwipeActive = false
     private var sidebarSwipeClosing = false
@@ -1233,6 +1235,9 @@ class MainActivity : AppCompatActivity() {
         val collectionId = activeCollectionId
         val tags = activeTags.toList()
         val viewKey = viewKeyOf(keyword, collectionId, tags)
+        // 本次刷新可能被后续刷新取代（latestReloadId），跳过项须交给接替的刷新继续生效
+        val skipFilename = anchorSkipFilename ?: pendingAnchorSkipFilename
+        pendingAnchorSkipFilename = skipFilename
         latestReloadId += 1
         val reloadId = latestReloadId
         executor.execute {
@@ -1286,10 +1291,12 @@ class MainActivity : AppCompatActivity() {
             val rows = applySortOrder(display, collectionId)
             runOnUiThread {
                 if (reloadId != latestReloadId) return@runOnUiThread
+                // 本次是最新刷新，跳过项已消费，后续刷新不必再跳过
+                pendingAnchorSkipFilename = null
                 findViewById<RecyclerView>(R.id.rv_memes).let { rv ->
                     // 过滤条件未变说明只是数据刷新（记录最近使用/改名/收藏等），保留滚动位置；
                     // 过滤条件变化才回到顶部。重建 adapter 会丢弃 RecyclerView 的滚动状态，必须手动复位。
-                    val pinned = if (viewKey == renderedViewKey) rv.scrollAnchor(anchorSkipFilename) else null
+                    val pinned = if (viewKey == renderedViewKey) rv.scrollAnchor(skipFilename) else null
                     if ((rv.layoutManager as? GridLayoutManager)?.spanCount != 3) {
                         rv.layoutManager = GridLayoutManager(this, 3)
                     }
