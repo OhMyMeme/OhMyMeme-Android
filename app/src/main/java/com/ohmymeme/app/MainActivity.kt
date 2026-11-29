@@ -1677,16 +1677,17 @@ class MainActivity : AppCompatActivity() {
         // 只有依赖最近使用的视图才需要重建网格（顺序/内容会变）。
         // 其余视图点卡片后不刷新，避免重建 adapter 打断滚动、闪缩略图、延迟分享面板。
         val inRecentView = activeCollectionId == COLLECTION_RECENT
-        val refreshSidebar = findViewById<View>(R.id.rv_sidebar).isShown
         executor.execute {
             MemeDb.get(this).recordUse(meme.id)
             val recentEmpty = inRecentView && MemeDb.get(this).getRecent(1).isEmpty()
             runOnUiThread {
                 if (recentEmpty) activeCollectionId = null
+                // 落库期间侧栏可能已被展开，可见性须在回调里现取，不能沿用派发前的快照
+                val sidebarVisible = findViewById<RecyclerView>(R.id.rv_sidebar)?.isShown == true
                 when {
                     // 被点击的表情会移到最近使用首位，锚点须跳过它，改用其它未移动的可见卡片
                     inRecentView -> reloadData(anchorSkipFilename = meme.filename)
-                    refreshSidebar -> reloadBars()
+                    sidebarVisible -> reloadBars()
                     // 侧栏收起时看不到计数：记脏，展开时再补刷新
                     else -> sidebarBarsDirty = true
                 }
