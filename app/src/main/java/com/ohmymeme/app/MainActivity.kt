@@ -1296,7 +1296,8 @@ class MainActivity : AppCompatActivity() {
                 findViewById<RecyclerView>(R.id.rv_memes).let { rv ->
                     // 过滤条件未变说明只是数据刷新（记录最近使用/改名/收藏等），保留滚动位置；
                     // 过滤条件变化才回到顶部。重建 adapter 会丢弃 RecyclerView 的滚动状态，必须手动复位。
-                    val pinned = if (viewKey == renderedViewKey) rv.scrollAnchor(skipFilename) else null
+                    val sameView = viewKey == renderedViewKey
+                    val pinned = if (sameView) rv.scrollAnchor(skipFilename) else null
                     if ((rv.layoutManager as? GridLayoutManager)?.spanCount != 3) {
                         rv.layoutManager = GridLayoutManager(this, 3)
                     }
@@ -1312,12 +1313,13 @@ class MainActivity : AppCompatActivity() {
                         onDragFailed = { anchor, meme -> showMemeMenu(anchor, meme) }
                     }
                     rv.adapter = adapter
-                    if (pinned != null) {
-                        rv.restoreScrollAnchor(pinned, adapter)
-                    } else {
+                    when {
+                        pinned != null -> rv.restoreScrollAnchor(pinned, adapter)
                         // 换视图须显式回顶部：scrollToPosition* 只是登记待处理位置，下次布局才消费，
                         // 且换 adapter 不会清掉已登记的旧位置，否则新视图会停在上一视图的锚点
-                        rv.scrollToPosition(0)
+                        !sameView -> rv.scrollToPosition(0)
+                        // 同视图但取不到锚点：上一次 setAdapter 已清空子视图、布局还没跟上，
+                        // 此时不能覆盖上一次登记、尚未消费的恢复请求，否则连续刷新会跳回顶部
                     }
                     renderedViewKey = viewKey
                     val helper = ItemTouchHelper(SortCallback(adapter, collectionId))
