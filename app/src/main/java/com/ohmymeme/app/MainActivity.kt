@@ -72,6 +72,9 @@ class MainActivity : AppCompatActivity() {
     private val syncTransferHandler = Handler(Looper.getMainLooper())
     private val selectedIds = mutableSetOf<Long>()
     private var latestReloadId = 0L
+    private val searchHandler = Handler(Looper.getMainLooper())
+    private val searchReload = Runnable { reloadData() }
+    private val warmUpHandler = Handler(Looper.getMainLooper())
     /** 上次渲染网格时的视图标识，相同则说明只是数据刷新，需要保持滚动位置 */
     private var renderedViewKey: String? = null
     /** 侧栏收起期间记录过最近使用，展开时需补刷一次计数 */
@@ -107,6 +110,8 @@ class MainActivity : AppCompatActivity() {
         // 侧栏宽度 = 内容区宽 × 0.55/(1+0.55)，与旧版 layout_weight 比例一致
         private const val SIDEBAR_WIDTH_RATIO = 0.55f
         private const val SIDEBAR_ANIM_MS = 180L
+        private const val SEARCH_DEBOUNCE_MS = 250L
+        private const val WARM_UP_DELAY_MS = 1500L
         // 与桌面端 #sidebar 的 width 过渡曲线一致（cubic-bezier(0.2, 0.8, 0.2, 1)）
         private val SIDEBAR_INTERPOLATOR = PathInterpolator(0.2f, 0.8f, 0.2f, 1f)
         private val SORT_MODES = setOf("manifest", "manifest_desc", "name_asc", "name_desc")
@@ -170,11 +175,17 @@ class MainActivity : AppCompatActivity() {
         startCloudDirect()
         autoUpdateIfDue()
         handleIncomingIntent(intent)
-        executor.execute { StoragePaths.applyGalleryVisibility(applicationContext) }
+        executor.execute {
+            StoragePaths.applyGalleryVisibility(applicationContext)
+            Thumbnailer.migrateLegacy(applicationContext)
+        }
+        warmUpHandler.postDelayed({ ThumbLoader.warmUp(applicationContext) }, WARM_UP_DELAY_MS)
     }
 
     override fun onDestroy() {
         Shizuku.removeRequestPermissionResultListener(qqPermissionListener)
+        searchHandler.removeCallbacks(searchReload)
+        warmUpHandler.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
 
@@ -416,7 +427,8 @@ class MainActivity : AppCompatActivity() {
 
                 override fun afterTextChanged(s: android.text.Editable?) {
                     currentKeyword = s?.toString() ?: ""
-                    reloadData()
+                    searchHandler.removeCallbacks(searchReload)
+                    searchHandler.postDelayed(searchReload, SEARCH_DEBOUNCE_MS)
                 }
             }
         )
@@ -916,7 +928,7 @@ class MainActivity : AppCompatActivity() {
                 val memes = adapter?.itemsByIds(ids) ?: emptyList()
                 executor.execute {
                     try {
-                        memes.forEach { deleteMemeFiles(it) }
+                        deleteMemeFiles(memes)
                         MemeDb.get(this).deleteMemes(ids)
                         runOnUiThread {
                             toast(getString(R.string.manage_delete_done, ids.size))
@@ -1761,11 +1773,15 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun deleteMemeFiles(meme: Meme) {
-        Thumbnailer.findMemeFile(this, meme.filename)?.delete()
-        StoragePaths.thumbnailDir(this).listFiles()
-            .filter { it.name.startsWith("${meme.id}_") }
-            .forEach { it.delete() }
+    private fun deleteMemeFiles(meme: Meme) = deleteMemeFiles(listOf(meme))
+
+    private fun deleteMemeFiles(memes: List<Meme>) {
+        if (memes.isEmpty()) return
+        memes.forEach {
+            Thumbnailer.findMemeFile(this, it.filename)?.delete()
+            ThumbLoader.invalidate(it)
+        }
+        Thumbnailer.deleteThumbs(this, memes)
     }
 
     private fun pickImages() {
@@ -1867,7 +1883,7 @@ class MainActivity : AppCompatActivity() {
     private fun rescanCache(pullRefresh: Boolean = false) {
         executor.execute {
             val added = try {
-                CacheScanner.scan(this)
+                CacheScanner.scan(this).also { Thumbnailer.clearMissing() }
             } catch (e: Exception) {
                 android.util.Log.w(TAG, "rescanCache failed: $e")
                 0
@@ -1899,6 +1915,7 @@ class MainActivity : AppCompatActivity() {
     private fun doImport(uris: List<Uri>) {
         executor.execute {
             val result = MemeImporter.importUris(this, uris)
+            Thumbnailer.clearMissing()
             runOnUiThread {
                 var msg = getString(R.string.import_done, result.imported)
                 if (result.rejected > 0) msg += getString(R.string.import_rejected, result.rejected)
