@@ -197,13 +197,20 @@ object ThumbLoader {
         Thread({
             try {
                 val memes = MemeDb.get(context).getAll(0, Int.MAX_VALUE)
+                // SAF 下每次 child().exists 都会列举目录，先列举一次建立文件名集合
+                val existing = try {
+                    StoragePaths.thumbnailDir(context).listFiles()
+                        .mapTo(HashSet()) { it.name }
+                } catch (e: Exception) {
+                    HashSet()
+                }
                 var generated = 0
                 var attempted = 0
                 for (m in memes) {
                     if (Thread.currentThread().isInterrupted) break
                     if (m.cloud || m.id <= 0) continue
-                    val dir = StoragePaths.thumbnailDir(context)
-                    if (dir.child(Thumbnailer.thumbFileName(m)).exists) continue
+                    val name = Thumbnailer.thumbFileName(m)
+                    if (name in existing) continue
                     if (attempted >= WARM_UP_MAX) break
                     attempted++
                     val bitmap = try {
@@ -213,6 +220,7 @@ object ThumbLoader {
                     }
                     if (bitmap != null) {
                         bitmap.recycle()
+                        existing.add(name)
                         generated++
                     }
                 }

@@ -1781,7 +1781,11 @@ class MainActivity : AppCompatActivity() {
             Thumbnailer.findMemeFile(this, it.filename)?.delete()
             ThumbLoader.invalidate(it)
         }
-        Thumbnailer.deleteThumbs(this, memes)
+        // 已删除的本地行可能仍在云端清单里（云行会重新出现），保留其哈希缩略图
+        val keepHashes = memes.mapNotNull { m ->
+            m.fileHash.takeIf { it.isNotEmpty() && CloudSync.isCloudReferenced(this, it) }
+        }.toSet()
+        Thumbnailer.deleteThumbs(this, memes, keepHashes)
     }
 
     private fun pickImages() {

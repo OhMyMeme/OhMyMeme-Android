@@ -426,6 +426,17 @@ object CloudSync {
 
     fun manifestOrderCached(ctx: Context): List<String> = manifestOrder(loadCloudManifest(ctx))
 
+    /** 云端清单中是否仍有该内容哈希（删除本地表情时用于保留云行缩略图） */
+    fun isCloudReferenced(ctx: Context, sha256: String): Boolean {
+        if (sha256.isEmpty()) return false
+        val manifest = loadCloudManifest(ctx) ?: return false
+        val memes = manifest.optJSONArray("memes") ?: return false
+        for (i in 0 until memes.length()) {
+            if (memes.optJSONObject(i)?.optString("sha256") == sha256) return true
+        }
+        return false
+    }
+
     /** 云端清单分组子树序（本组 filenames 在前，递归子组接后）；未找到返回空列表 */
     fun cloudCollectionOrder(ctx: Context, collectionId: Long): List<String> {
         val manifest = loadCloudManifest(ctx) ?: return emptyList()
@@ -1910,7 +1921,10 @@ object CloudSync {
                 val f = cacheDir.child(fname)
                 if (f.exists && f.delete()) removed++
             }
-            Thumbnailer.deleteThumbs(ctx, removedRows)
+            val keepHashes = removedRows.mapNotNull { m ->
+                m.fileHash.takeIf { it.isNotEmpty() && isCloudReferenced(ctx, it) }
+            }.toSet()
+            Thumbnailer.deleteThumbs(ctx, removedRows, keepHashes)
             applyRemoteOrder(ctx, data)
             applyRemoteTags(ctx, data)
             applyRemoteFavorites(ctx, data)
@@ -2068,7 +2082,10 @@ object CloudSync {
             val f = cache.child(m.filename)
             if (f.exists && f.delete()) count++
         }
-        Thumbnailer.deleteThumbs(ctx, memes)
+        val keepHashes = memes.mapNotNull { m ->
+            m.fileHash.takeIf { it.isNotEmpty() && isCloudReferenced(ctx, it) }
+        }.toSet()
+        Thumbnailer.deleteThumbs(ctx, memes, keepHashes)
         db.deleteAll()
         return count
     }

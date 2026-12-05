@@ -102,19 +102,24 @@ object Thumbnailer {
     }
 
     /** 删除某表情的缩略图（新命名 + 历史 {id}_*.png），返回删除数量 */
-    fun deleteThumbs(context: Context, meme: Meme): Int = deleteThumbs(context, listOf(meme))
+    fun deleteThumbs(context: Context, meme: Meme): Int = deleteThumbs(context, listOf(meme), emptySet())
 
     /**
      * 批量删除缩略图：只遍历一次目录；同哈希仍被其他行引用时保留哈希文件，
      * 避免删除一行后另一行（同内容的别名）失去缩略图。
      */
-    fun deleteThumbs(context: Context, memes: Collection<Meme>): Int {
+    fun deleteThumbs(
+        context: Context,
+        memes: Collection<Meme>,
+        keepHashes: Set<String> = emptySet()
+    ): Int {
         if (memes.isEmpty()) return 0
         deleteEpoch++
         val dir = StoragePaths.thumbnailDir(context)
         val ids = memes.mapTo(HashSet()) { it.id }
         val names = memes.mapTo(HashSet()) { thumbFileName(it) }
         val keepNames = HashSet<String>()
+        keepHashes.forEach { if (SHA256.matches(it)) keepNames.add("$it.webp") }
         try {
             val db = MemeDb.get(context)
             memes.map { it.fileHash }.filter { SHA256.matches(it) }.distinct().forEach { hash ->

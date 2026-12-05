@@ -49,7 +49,7 @@
 - Kotlin，原生视图（AppCompat + RecyclerView + ConstraintLayout，**无 Compose**）
 - 无冗余注释；Kotlin 按语言惯例写类型标注
 - 无 emoji（除非用户要求）
-- 数据库/IO 在单线程 Executor 中执行，`runOnUiThread` 回主线程更新 UI
+- 数据库/网络等 IO 用单线程 Executor；缩略图解码使用受限线程池（2 工作线程），`runOnUiThread` 回主线程更新 UI
 - **存储结构严格对齐桌面端** — 表 schema、列名、重命名规则（`{sha256 前16位}{魔数扩展名}`）、缩略图命名、去重逻辑逐条对照桌面端 `src/database.py`/`config.py`，不得随意改动；如需同步桌面端数据层逻辑，以桌面端源码为唯一事实来源
 - 增改功能后同步更新 `README.md` 和 `AGENTS.md`
 
