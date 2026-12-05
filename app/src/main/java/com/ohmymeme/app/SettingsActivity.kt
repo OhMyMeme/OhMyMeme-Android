@@ -172,6 +172,8 @@ class SettingsActivity : AppCompatActivity() {
             cfg.optBoolean("show_uncategorized", true)
         findViewById<SwitchMaterial>(R.id.sw_record_recent).isChecked =
             cfg.optBoolean("record_recent_use", true)
+        findViewById<SwitchMaterial>(R.id.sw_hide_gallery).isChecked =
+            cfg.optBoolean("hide_from_gallery", true)
         findViewById<Spinner>(R.id.sp_s3_addressing).setSelection(
             if (cfg.optString("s3_addressing_style", "virtual") == "path") 1 else 0
         )
@@ -277,6 +279,7 @@ class SettingsActivity : AppCompatActivity() {
             ConfigStore.reset(this)
             ConfigStore.reload(this)
             loadConfig()
+            applyGalleryVisibilityAsync()
             toast(getString(R.string.config_reset))
         }
         findViewById<TextView>(R.id.btn_test_connection).setOnClickListener { testConnection() }
@@ -327,6 +330,16 @@ class SettingsActivity : AppCompatActivity() {
             val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
             storageDirLauncher.launch(intent)
         }
+        updateGallerySwitch()
+    }
+
+    /** 相册隐藏只对自定义目录有意义；默认位置在应用私有目录，系统相册不会扫描 */
+    private fun updateGallerySwitch() {
+        val custom = StoragePaths.useSaf(this)
+        findViewById<SwitchMaterial>(R.id.sw_hide_gallery).isEnabled = custom
+        findViewById<TextView>(R.id.tv_hide_gallery_hint).text = getString(
+            if (custom) R.string.hide_gallery_hint_custom else R.string.hide_gallery_hint_default
+        )
     }
 
     private fun onStorageDirPicked(uri: Uri) {
@@ -390,7 +403,17 @@ class SettingsActivity : AppCompatActivity() {
     private fun applyStorageTree(uri: Uri) {
         StoragePaths.setDataTree(this, uri)
         ConfigStore.invalidate()
-        Thread { StoragePaths.ensureNomedia(this) }.start()
+        applyGalleryVisibilityAsync()
+        updateGallerySwitch()
+    }
+
+    /** 后台同步 .nomedia；失败时提示开关未真正生效 */
+    private fun applyGalleryVisibilityAsync(forceRescan: Boolean = false) {
+        Thread {
+            if (!StoragePaths.applyGalleryVisibility(applicationContext, forceRescan)) {
+                runOnUiThread { toast(getString(R.string.hide_gallery_apply_failed)) }
+            }
+        }.start()
     }
 
     // ─── 局域网互联 ───
@@ -800,14 +823,17 @@ class SettingsActivity : AppCompatActivity() {
                 } finally {
                     tmp.delete()
                 }
-                StoragePaths.ensureNomedia(this)
+                // 恢复会替换 config.json，先重载再按新配置维护 .nomedia；被索引过的图片需强制重扫
+                ConfigStore.reload(this)
+                val galleryOk = StoragePaths.applyGalleryVisibility(this, forceRescan = true)
                 runOnUiThread {
                     btn.isEnabled = true
                     btn.text = getString(R.string.btn_restore)
-                    ConfigStore.reload(this)
                     loadConfig()
+                    setupStorage()
                     setResult(RESULT_OK)
                     toast(getString(R.string.restore_done))
+                    if (!galleryOk) toast(getString(R.string.hide_gallery_apply_failed))
                 }
             } catch (e: Exception) {
                 runOnUiThread {
@@ -1094,14 +1120,38 @@ class SettingsActivity : AppCompatActivity() {
         doSaveConfig()
     }
 
+    /** 关闭相册隐藏会连带移除目录树根的标记，先向用户确认解除整棵目录的隐藏 */
     private fun doSaveConfig() {
+        val oldHide = ConfigStore.getBoolean(this, "hide_from_gallery", true)
+        val newHide = findViewById<SwitchMaterial>(R.id.sw_hide_gallery).isChecked
+        if (oldHide && !newHide) {
+            android.app.AlertDialog.Builder(this)
+                .setTitle(getString(R.string.hide_gallery_disable_title))
+                .setMessage(getString(R.string.hide_gallery_disable_message))
+                .setPositiveButton(getString(R.string.ok)) { _, _ -> writeConfig() }
+                .setNegativeButton(getString(R.string.cancel)) { _, _ ->
+                    findViewById<SwitchMaterial>(R.id.sw_hide_gallery).isChecked = true
+                }
+                .setOnCancelListener {
+                    findViewById<SwitchMaterial>(R.id.sw_hide_gallery).isChecked = true
+                }
+                .show()
+            return
+        }
+        writeConfig()
+    }
+
+    private fun writeConfig() {
         val oldType = ConfigStore.get(this).optString("sync_type", "")
         val oldCloudDirect = ConfigStore.get(this).optBoolean("cloud_direct", true)
+        val oldHideGallery = ConfigStore.getBoolean(this, "hide_from_gallery", true)
         val newType = syncTypes[findViewById<Spinner>(R.id.sp_sync_type).selectedItemPosition]
         val newCloudDirect = findViewById<SwitchMaterial>(R.id.sw_cloud_direct).isChecked
+        val newHideGallery = findViewById<SwitchMaterial>(R.id.sw_hide_gallery).isChecked
         ConfigStore.set(this, "auto_play_gif", findViewById<SwitchMaterial>(R.id.sw_gif).isChecked)
         ConfigStore.set(this, "show_uncategorized", findViewById<SwitchMaterial>(R.id.sw_uncategorized).isChecked)
         ConfigStore.set(this, "record_recent_use", findViewById<SwitchMaterial>(R.id.sw_record_recent).isChecked)
+        ConfigStore.set(this, "hide_from_gallery", newHideGallery)
         ConfigStore.set(this, "copy_resize_mode", findViewById<Spinner>(R.id.sp_copy_mode).selectedItemPosition)
         ConfigStore.set(this, "copy_avoid_webp", findViewById<SwitchMaterial>(R.id.sw_copy_avoid_webp).isChecked)
         ConfigStore.set(this, "sync_auto_fetch_index", findViewById<SwitchMaterial>(R.id.sw_sync_fetch).isChecked)
@@ -1154,6 +1204,9 @@ class SettingsActivity : AppCompatActivity() {
         ConfigStore.reload(this)
         if (oldType != newType || oldCloudDirect != newCloudDirect) {
             CloudSync.clearCloudCache(this)
+        }
+        if (oldHideGallery != newHideGallery) {
+            applyGalleryVisibilityAsync()
         }
         android.util.Log.d(TAG, "saveConfig done")
         toast(getString(R.string.config_saved))

@@ -46,13 +46,14 @@ object BackupManager {
             }
 
             StoragePaths.cacheDir(context).listFilesRecursive().forEach { f ->
+                if (f.name == ".nomedia") return@forEach
                 zip.putNextEntry(ZipEntry(ENTRY_CACHE + f.name))
                 f.openInputStream().use { it.copyTo(zip) }
                 zip.closeEntry()
                 stats.files++
             }
             StoragePaths.thumbnailDir(context).listFiles().forEach { f ->
-                if (f.isDirectory) return@forEach
+                if (f.isDirectory || f.name == ".nomedia") return@forEach
                 zip.putNextEntry(ZipEntry(ENTRY_THUMB + f.name))
                 f.openInputStream().use { it.copyTo(zip) }
                 zip.closeEntry()

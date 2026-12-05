@@ -170,7 +170,7 @@ class MainActivity : AppCompatActivity() {
         startCloudDirect()
         autoUpdateIfDue()
         handleIncomingIntent(intent)
-        executor.execute { StoragePaths.ensureNomedia(applicationContext) }
+        executor.execute { StoragePaths.applyGalleryVisibility(applicationContext) }
     }
 
     override fun onDestroy() {

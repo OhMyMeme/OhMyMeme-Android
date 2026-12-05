@@ -2,8 +2,11 @@ package com.ohmymeme.app
 
 import android.content.Context
 import android.content.Intent
+import android.media.MediaScannerConnection
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
+import android.os.storage.StorageManager
 import android.provider.DocumentsContract
 import java.io.File
 
@@ -14,6 +17,10 @@ object StoragePaths {
     private const val KEY_DATA_DIR = "data_dir"
     private const val KEY_DATA_TREE = "data_tree"
     private const val KEY_SETUP_DONE = "setup_done"
+    /** 只有系统外部存储提供方的文档 ID 能映射为真实路径 */
+    private const val EXTERNAL_STORAGE_AUTHORITY = "com.android.externalstorage.documents"
+    private val IMAGE_EXTENSIONS = setOf("bmp", "gif", "heic", "heif", "jpeg", "jpg", "png", "webp")
+    private val galleryLock = Any()
 
     fun isFirstRun(context: Context): Boolean {
         return !context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -126,23 +133,42 @@ object StoragePaths {
     }
 
     /**
-     * 将 SAF 树 URI 解析为真实文件路径（仅用于展示）；无法解析时返回 null。
-     * 支持 internal storage（primary:xxx）与 Downloads（home:xxx）。
+     * 将 SAF 树 URI 解析为真实文件路径（用于展示与媒体重扫）；无法映射时返回 null。
+     * 只信任系统外部存储提供方，并要求解析结果仍位于该卷内，
+     * 避免提供方伪造带 `..` 的文档 ID 把路径解析到所选目录之外。
      */
     fun resolveTreeUriPath(context: Context, uri: Uri): File? {
+        if (uri.authority != EXTERNAL_STORAGE_AUTHORITY) return null
         return try {
             val docId = DocumentsContract.getTreeDocumentId(uri)
             val idx = docId.indexOf(':')
             val root = if (idx >= 0) docId.substring(0, idx) else docId
             val rel = if (idx >= 0) docId.substring(idx + 1) else ""
-            val base = when (root) {
-                "primary" -> Environment.getExternalStorageDirectory()
-                "home" -> Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                else -> return null
-            }
-            if (rel.isEmpty()) base else File(base, rel)
+            val base = volumeRoot(context, root)?.canonicalFile ?: return null
+            val target = (if (rel.isEmpty()) base else File(base, rel)).canonicalFile
+            if (target != base && !target.path.startsWith(base.path + File.separator)) return null
+            target
         } catch (e: Exception) {
             null
+        }
+    }
+
+    /** 文档 ID 前缀（primary/home/卷 UUID）对应的真实卷根目录 */
+    private fun volumeRoot(context: Context, docRoot: String): File? {
+        return when (docRoot) {
+            "primary" -> Environment.getExternalStorageDirectory()
+            "home" -> Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            else -> {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+                val manager = context.getSystemService(StorageManager::class.java) ?: return null
+                try {
+                    manager.storageVolumes
+                        .firstOrNull { it.uuid?.equals(docRoot, true) == true }
+                        ?.directory
+                } catch (e: Exception) {
+                    null
+                }
+            }
         }
     }
 
@@ -175,8 +201,18 @@ object StoragePaths {
         return f
     }
 
-    /** 在自有数据目录写 .nomedia，阻止媒体库扫描表情缓存；云端同步以 DB 驱动，不会上传该文件 */
-    fun ensureNomedia(context: Context) {
+    /** 自定义存储目录中的图片是否从系统相册隐藏（Android 专有配置，默认开） */
+    fun hideFromGallery(context: Context): Boolean {
+        return ConfigStore.getBoolean(context, "hide_from_gallery", true)
+    }
+
+    /**
+     * 按 [hideFromGallery] 维护 .nomedia：应用私有目录始终写入；自定义 SAF 目录在树根与
+     * cache/、thumbnails/ 写入或删除标记，隐藏或恢复整棵所选目录。标记有实际变化（或
+     * [forceRescan]）时重扫媒体库。返回标记操作是否全部成功，供设置页提示失败。
+     * 云端同步以 DB 驱动，`.nomedia` 不在库中故不会上传。
+     */
+    fun applyGalleryVisibility(context: Context, forceRescan: Boolean = false): Boolean {
         for (marker in listOf(File(configRoot(context), ".nomedia"), File(dataDir(context), ".nomedia"))) {
             try {
                 if (!marker.exists()) marker.createNewFile()
@@ -184,18 +220,122 @@ object StoragePaths {
                 android.util.Log.w(TAG, "write ${marker.path} failed: $e")
             }
         }
-        if (useSaf(context)) {
-            try {
-                val root = dataRoot(context)
-                if (!root.child(".nomedia").exists) {
-                    val created = root.createFile(".nomedia", "application/octet-stream")
-                    when {
-                        created.exists && created.name != ".nomedia" -> created.delete()
-                        !created.exists -> created.writeBytes(ByteArray(0))
-                    }
+        val tree = dataTreeUri(context) ?: return true
+        val root = try {
+            StorFile.safRoot(context, tree)
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "open saf root failed: $e")
+            return false
+        }
+        // 串行化：并发的保存/恢复/启动任务会读到不同开关值，交错改标记会留下与配置不符的状态
+        synchronized(galleryLock) {
+            val hide = hideFromGallery(context)
+            var changed = false
+            var failed = false
+            val dirs = mutableListOf<Pair<String, StorFile>>()
+            for (name in listOf("cache", "thumbnails")) {
+                val dir = if (hide) root.childOrCreateDir(name) else root.child(name)
+                if (!dir.exists || !dir.isDirectory) continue
+                dirs.add(name to dir)
+                when (if (hide) writeNomediaMarker(dir) else removeNomediaMarker(dir)) {
+                    MarkerResult.CHANGED -> changed = true
+                    MarkerResult.FAILED -> failed = true
+                    MarkerResult.UNCHANGED -> Unit
                 }
+            }
+            when (if (hide) writeNomediaMarker(root) else removeNomediaMarker(root)) {
+                MarkerResult.CHANGED -> changed = true
+                MarkerResult.FAILED -> failed = true
+                MarkerResult.UNCHANGED -> Unit
+            }
+            if (changed || forceRescan) {
+                // 隐藏时扫描目录让媒体库按 .nomedia 更新整棵子树；恢复可见时逐个文件重新编入
+                if (hide) rescanDirs(context, tree) else rescanImages(context, tree, dirs)
+            }
+            return !failed
+        }
+    }
+
+    private enum class MarkerResult { CHANGED, UNCHANGED, FAILED }
+
+    private fun writeNomediaMarker(dir: StorFile): MarkerResult {
+        return try {
+            if (dir.child(".nomedia").exists) {
+                MarkerResult.UNCHANGED
+            } else {
+                val created = dir.createFile(".nomedia", "application/octet-stream")
+                when {
+                    created.exists && created.name != ".nomedia" -> {
+                        created.delete()
+                        MarkerResult.FAILED
+                    }
+
+                    !created.exists -> {
+                        created.writeBytes(ByteArray(0))
+                        MarkerResult.CHANGED
+                    }
+
+                    else -> MarkerResult.CHANGED
+                }
+            }
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "write .nomedia in $dir failed: $e")
+            MarkerResult.FAILED
+        }
+    }
+
+    private fun removeNomediaMarker(dir: StorFile): MarkerResult {
+        return try {
+            val marker = dir.child(".nomedia")
+            when {
+                !marker.exists -> MarkerResult.UNCHANGED
+                marker.delete() -> MarkerResult.CHANGED
+                else -> MarkerResult.FAILED
+            }
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "delete .nomedia in $dir failed: $e")
+            MarkerResult.FAILED
+        }
+    }
+
+    /** 隐藏后让媒体库按 .nomedia 重扫 cache/thumbnails 整棵子树 */
+    private fun rescanDirs(context: Context, tree: Uri) {
+        val base = resolveTreeUriPath(context, tree)?.canonicalFile ?: return
+        val paths = listOf("cache", "thumbnails")
+            .map { File(base, it) }
+            .filter { it.isDirectory }
+            .map { it.absolutePath }
+        if (paths.isEmpty()) return
+        try {
+            MediaScannerConnection.scanFile(context, paths.toTypedArray(), null, null)
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "rescan media failed: $e")
+        }
+    }
+
+    /** 恢复可见时逐个图片文件重新索引（目录扫描不保证递归，按文件传入最稳妥） */
+    private fun rescanImages(context: Context, tree: Uri, dirs: List<Pair<String, StorFile>>) {
+        val base = resolveTreeUriPath(context, tree)?.canonicalFile ?: return
+        val prefix = base.path + File.separator
+        val paths = mutableListOf<String>()
+        for ((name, dir) in dirs) {
+            for (file in dir.listFiles()) {
+                if (file.isDirectory) continue
+                if (file.name.substringAfterLast('.', "").lowercase() !in IMAGE_EXTENSIONS) continue
+                val path = try {
+                    File(File(base, name), file.name).canonicalFile
+                } catch (e: Exception) {
+                    continue
+                }
+                if (path.path.startsWith(prefix)) paths.add(path.path)
+            }
+        }
+        if (paths.isEmpty()) return
+        paths.chunked(200).forEach { chunk ->
+            try {
+                MediaScannerConnection.scanFile(context, chunk.toTypedArray(), null, null)
             } catch (e: Exception) {
-                android.util.Log.w(TAG, "write saf .nomedia failed: $e")
+                android.util.Log.w(TAG, "rescan media failed: $e")
             }
         }
     }
