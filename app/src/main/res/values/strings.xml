@@ -279,6 +279,9 @@
 
     <string name="storage_section">存储位置</string>
     <string name="storage_note">localdata 目录（数据库/缓存/缩略图），配置文件 config.json 保持不变</string>
+    <string name="hide_gallery_label">在系统相册中隐藏表情缓存</string>
+    <string name="hide_gallery_hint_custom">开启时在所选目录的 cache/、thumbnails/ 写入 .nomedia，系统相册不再显示其中的表情图片；关闭会删除这些标记文件，图片重新出现在相册中。</string>
+    <string name="hide_gallery_hint_default">当前为应用默认位置（Android/data），系统相册本就不会扫描；选择自定义目录后可在此控制是否隐藏其中的图片。</string>
     <string name="btn_change_storage">修改存储位置</string>
 
     <string name="lan_section">局域网互联</string>

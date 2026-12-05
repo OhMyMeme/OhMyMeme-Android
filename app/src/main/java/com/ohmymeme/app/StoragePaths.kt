@@ -2,6 +2,7 @@ package com.ohmymeme.app
 
 import android.content.Context
 import android.content.Intent
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Environment
 import android.provider.DocumentsContract
@@ -175,8 +176,18 @@ object StoragePaths {
         return f
     }
 
-    /** 在自有数据目录写 .nomedia，阻止媒体库扫描表情缓存；云端同步以 DB 驱动，不会上传该文件 */
-    fun ensureNomedia(context: Context) {
+    /** 自定义存储目录中的图片是否从系统相册隐藏（Android 专有配置，默认开） */
+    fun hideFromGallery(context: Context): Boolean {
+        return ConfigStore.getBoolean(context, "hide_from_gallery", true)
+    }
+
+    /**
+     * 按 [hideFromGallery] 维护 .nomedia：
+     * 应用私有目录始终写入（系统本就不扫描，防御性）；自定义 SAF 目录在 cache/、thumbnails/
+     * 写入或删除标记文件，从而把表情图片从系统相册隐藏或重新展示。关闭时顺带清掉旧版本
+     * 遗留在树根的 .nomedia（旧版无差别隐藏整个所选目录）。云端同步以 DB 驱动，不会上传该文件。
+     */
+    fun applyGalleryVisibility(context: Context) {
         for (marker in listOf(File(configRoot(context), ".nomedia"), File(dataDir(context), ".nomedia"))) {
             try {
                 if (!marker.exists()) marker.createNewFile()
@@ -184,19 +195,75 @@ object StoragePaths {
                 android.util.Log.w(TAG, "write ${marker.path} failed: $e")
             }
         }
-        if (useSaf(context)) {
-            try {
-                val root = dataRoot(context)
-                if (!root.child(".nomedia").exists) {
-                    val created = root.createFile(".nomedia", "application/octet-stream")
-                    when {
-                        created.exists && created.name != ".nomedia" -> created.delete()
-                        !created.exists -> created.writeBytes(ByteArray(0))
+        val tree = dataTreeUri(context) ?: return
+        val root = try {
+            StorFile.safRoot(context, tree)
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "open saf root failed: $e")
+            return
+        }
+        val hide = hideFromGallery(context)
+        var changed = false
+        // 开启时顺带建好两个子目录，保证标记先于首批图片落位（否则新建目录里的图片会被相册收录）
+        for (name in listOf("cache", "thumbnails")) {
+            val dir = if (hide) root.childOrCreateDir(name) else root.child(name)
+            if (!dir.exists || !dir.isDirectory) continue
+            changed = (if (hide) writeNomediaMarker(dir) else removeNomediaMarker(dir)) || changed
+        }
+        if (!hide) changed = removeNomediaMarker(root) || changed
+        if (changed) rescanMedia(context, tree)
+    }
+
+    /** 写入标记，返回是否新增（已存在视为未变更） */
+    private fun writeNomediaMarker(dir: StorFile): Boolean {
+        return try {
+            if (dir.child(".nomedia").exists) {
+                false
+            } else {
+                val created = dir.createFile(".nomedia", "application/octet-stream")
+                when {
+                    created.exists && created.name != ".nomedia" -> {
+                        created.delete()
+                        false
                     }
+
+                    !created.exists -> {
+                        created.writeBytes(ByteArray(0))
+                        true
+                    }
+
+                    else -> true
                 }
-            } catch (e: Exception) {
-                android.util.Log.w(TAG, "write saf .nomedia failed: $e")
             }
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "write .nomedia in $dir failed: $e")
+            false
+        }
+    }
+
+    /** 删除标记，返回是否删除成功 */
+    private fun removeNomediaMarker(dir: StorFile): Boolean {
+        return try {
+            val marker = dir.child(".nomedia")
+            marker.exists && marker.delete()
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "delete .nomedia in $dir failed: $e")
+            false
+        }
+    }
+
+    /** 通知媒体库重新扫描 cache/thumbnails，让 .nomedia 的增删立即反映到系统相册 */
+    private fun rescanMedia(context: Context, tree: Uri) {
+        val base = resolveTreeUriPath(context, tree) ?: return
+        val paths = listOf("cache", "thumbnails")
+            .map { File(base, it) }
+            .filter { it.isDirectory }
+            .map { it.absolutePath }
+        if (paths.isEmpty()) return
+        try {
+            MediaScannerConnection.scanFile(context, paths.toTypedArray(), null, null)
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "rescan media failed: $e")
         }
     }
 }

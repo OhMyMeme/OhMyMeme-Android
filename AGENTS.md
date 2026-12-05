@@ -42,7 +42,7 @@ app/src/main/
     MemeDb.kt           # SQLite 封装（7 表 + 索引 + 列迁移）
     ConfigStore.kt      # JSON 配置（DEFAULTS 与桌面端 config.py 一致）
     CryptoUtil.kt       # Android Keystore AES-GCM 加解密
-    StoragePaths.kt     # 路径解析（base/data/cache/thumbnails/db/config + SAF 树持久化 + .nomedia 标记 ensureNomedia）
+    StoragePaths.kt     # 路径解析（base/data/cache/thumbnails/db/config + SAF 树持久化 + 相册隐藏标记 applyGalleryVisibility）
     StorFile.kt         # 统一文件句柄：SAF content URI / 真实路径 双模式读写 cache/thumbnails
     FileUtils.kt        # SHA-256 + 魔数识别扩展名
     CacheScanner.kt     # 缓存扫描（双重去重）
@@ -96,7 +96,7 @@ Android/data/com.ohmymeme.app/
 - 单例：`MemeDb.get(context)`，用 `applicationContext` 防泄漏
 
 ### 配置（ConfigStore.kt）
-- `DEFAULTS` 逐字段照搬桌面端 `config.py`（含 `s3_path`、`webdav_timeout`、`record_recent_use=true`、`s3_addressing_style="virtual"`、`s3_signature_version="s3"`、`copy_avoid_webp=false`、`copy_resize_mode=4`、`manifest_include_tags=true`、`manifest_include_favorites=true`、`manifest_include_collections=true`、`cloud_direct=true`、`cloud_thumb_auto_push=true`、`webdav_allow_insecure=false` 等）
+- `DEFAULTS` 逐字段照搬桌面端 `config.py`（含 `s3_path`、`webdav_timeout`、`record_recent_use=true`、`s3_addressing_style="virtual"`、`s3_signature_version="s3"`、`copy_avoid_webp=false`、`copy_resize_mode=4`、`manifest_include_tags=true`、`manifest_include_favorites=true`、`manifest_include_collections=true`、`cloud_direct=true`、`cloud_thumb_auto_push=true`、`webdav_allow_insecure=false`、`hide_from_gallery=true`（安卓专有）等）
 - `SECRET_KEYS` 6 个密钥字段（s3_access_key/s3_secret_key/r2_access_key_id/r2_secret_access_key/ftp_password/webdav_password）写入前加密、读取后解密
 - `load()` 在读取时对密钥字段先解密；`save()` 加密副本后写盘；损坏文件回退默认值；**首次运行文件不存在时自动落盘默认配置**
 - 与桌面端差异：桌面端 Fernet，安卓端用 Android Keystore（硬件背书），格式不互通但字段名一致
@@ -128,7 +128,7 @@ Android/data/com.ohmymeme.app/
 - 遍历 cache 目录：跳过非图片扩展名、`thumbnails` 路径、与同名 `.webp` 共存的 `.gif`
 - **双重去重**：`getByFilename` 跳过已注册 → SHA-256 → `getByHash` 跳过重复内容
 - 与桌面端 `scan_cache` 逻辑一致
-- **`.nomedia` 标记**（`StoragePaths.ensureNomedia`）：启动（MainActivity executor）、设置页修改存储位置（`applyStorageTree`）、恢复备份、向导选目录后，在 `configRoot`/`dataDir` 真实目录与 SAF 树根写入空 `.nomedia` 阻止媒体库扫描；云端 push/pull/清单、LAN push、缩略图补传全部以数据库条目驱动，`.nomedia` 不在库中故**不会上传云端**；pull 的 `remove_local`/`deleteAllLocal` 按库文件名删除，不触碰 `.nomedia`
+- **`.nomedia` 标记**（`StoragePaths.applyGalleryVisibility`）：启动（MainActivity executor）、设置页修改存储位置（`applyStorageTree`）、恢复备份（重载配置后）、向导选目录后调用；`configRoot`/`dataDir` 真实目录始终写入；自定义 SAF 目录按 `hide_from_gallery`（设置页「在系统相册中隐藏表情缓存」，默认开，默认位置下开关禁用）在 `cache`/`thumbnails` 创建或删除 `.nomedia`，关闭时顺带清理旧版遗留的树根标记，标记有变更才 `MediaScannerConnection` 重扫这两个目录；云端 push/pull/清单、LAN push、缩略图补传以 DB 驱动，`.nomedia` 不在库中故**不会上传云端**；pull 的 `remove_local`/`deleteAllLocal` 按库文件名删除，不触碰 `.nomedia`
 
 ### 缩略图（Thumbnailer.kt）
 - 命名 `{meme_id}_{size}.png`，存在即复用（与桌面端一致）
@@ -344,5 +344,5 @@ Android/data/com.ohmymeme.app/
 - 「未分类」分组：顶栏胶囊显示未加入任何分组的表情（虚拟分组 `-4`，`MemeDb.search`/`count` 的 `uncategorizedOnly` 参数对应桌面端 `uncategorized_only`），计数 > 0 才显示、清零自动隐藏并退出视图；负数 id 使拖拽排序/长按分组菜单自动禁用；`CloudSync` 清单仅遍历真实 `collections` 表不受影响；设置页「显示『未分类』分组」开关（`show_uncategorized`，默认开，对齐桌面端 `config.py`/`settings.html`）
 - 控制中心快捷按钮：`QuickTileService`（`TileService`，manifest 声明 `BIND_QUICK_SETTINGS_TILE` + `quick_settings_tile.xml` 磁贴图标 `ic_qs_tile`），`onClick` 打开 MainActivity（锁屏先 `unlockAndRun`）；设置页「快捷开关」区块 + 「添加到控制中心」按钮弹添加指引（系统磁贴需用户在快捷设置编辑面板手动添加）
 - 长按拖拽发送（相册式）：`MemeGridAdapter` 长按卡片直接回调 `onDragStart` → `MainActivity.startGlobalDrag`：`materializeDragFile`（SAF 先 `stor.copyTo(cacheDir)` 物化，统一临时文件路径）→ `FileProvider.getUriForFile` → `ClipData.newUri` → `itemView.startDragAndDrop(DRAG_FLAG_GLOBAL or DRAG_FLAG_GLOBAL_URI_READ)` 跨应用拖入微信/QQ，同时 `recordUse`；`ACTION_DRAG_ENDED` 且未被接收（`!e.result`）时回调 `onDragFailed` 弹原右键菜单兜底；卡片右上角 `btn_meme_menu`（「⋯」）点击回调 `onMenuClick` 打开 `showMemeMenu`；鸿蒙/Huawei 上悬浮窗无法发起全局拖拽，必须由 Activity 内视图发起；跨应用拖拽需真机验证（接收方是否支持图片拖放，失败有菜单兜底）
-- 云端直接使用（`cloud_direct`，默认开）：`ConfigStore` 新增 `cloud_direct`/`cloud_thumb_auto_push`，`Meme.kt` 新增 `cloud` 字段；`MainActivity.startCloudDirect` 启动先用清单缓存合并渲染云行（`reloadData` 默认视图走 `mergeCloudOrder`），后台刷新 `cloud-index.json` 清单重载，`syncExecutor` 依次预取云端缩略图与补传本地缩略图；点击云卡片 `downloadCloudMeme` 下载（先 `setDownloading` 显示整卡 `cloud_mask` 遮罩防重复点击）→ SHA-256/大小/尺寸校验 → 按清单文件名入库 → 后补标签/分组/收藏 → 成功经 `wipeDownloadingMask` 遮罩自上而下退场动画后刷新网格并自动走分享链路（失败即时摘遮罩）；长按云卡片/菜单/整理模式勾选/拖拽排序持久化均过滤负 id 云行（`id > 0`），设置页两个开关 + 首配存储类型「开启/关闭」确认弹窗；单测 `CloudDirectTest`（8 例：合并顺序、差集安全校验、标签/分组/收藏回填、负 id、清单序、sha 校验、默认键）
+- 云端直接使用（`cloud_direct`，默认开）：`MainActivity.startCloudDirect` 先用清单缓存合并渲染云行，后台刷新清单并预取/补传缩略图；点击云卡片 `downloadCloudMeme` 校验后入库并补标签/分组/收藏，经 `wipeDownloadingMask` 退场后刷新并自动分享
 - 从手机QQ缓存导入（Shizuku）：导入菜单第三项从占位 Toast 改为完整链路 —— Shizuku 权限三态（`ShizukuBridge`）→ 扫描候选根（`QqCacheImporter.scan`，QQ_Favorite/chatpic/表情缓存，跳过 `.nomedia`）→ 目录/文件双栏可视化勾选（`dialog_qq_import.xml`：搜索、全选/清空、目录已选计数）→「导入」入表情库或「转存到…」SAF 写入用户所选目录，进度复用共享 `SyncProgressDialog`

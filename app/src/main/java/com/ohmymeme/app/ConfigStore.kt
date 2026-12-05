@@ -70,6 +70,7 @@ object ConfigStore {
         "copy_avoid_webp" to false,
         "show_uncategorized" to true,
         "record_recent_use" to true,
+        "hide_from_gallery" to true,
         "s3_addressing_style" to "virtual",
         "s3_signature_version" to "s3",
         "theme" to "dark",
