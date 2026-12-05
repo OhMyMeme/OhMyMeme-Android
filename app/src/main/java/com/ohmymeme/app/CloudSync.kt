@@ -670,7 +670,7 @@ object CloudSync {
                     } else if (bk.fileExists("$remoteDir/$sha.webp")) {
                         continue
                     }
-                    val bytes = Thumbnailer.cloudThumbWebpBytes(ctx, m.filename) ?: continue
+                    val bytes = Thumbnailer.thumbBytes(ctx, m) ?: continue
                     val tmp = File(ctx.cacheDir, "tpush-${System.nanoTime()}.tmp")
                     try {
                         tmp.writeBytes(bytes)
@@ -1901,14 +1901,11 @@ object CloudSync {
         }
         if (removeLocal) {
             var removed = 0
-            val thumbs = StoragePaths.thumbnailDir(ctx)
             for (fname in local.keys) {
                 if (fname in remote) continue
                 val row = db.getByFilename(fname)
                 if (row != null) {
-                    thumbs.listFiles().forEach { t ->
-                        if (t.name.startsWith("${row.id}_")) t.delete()
-                    }
+                    Thumbnailer.deleteThumbs(ctx, row)
                     db.deleteMeme(row.id)
                 }
                 val f = cacheDir.child(fname)
@@ -2066,14 +2063,11 @@ object CloudSync {
         val db = MemeDb.get(ctx)
         val memes = db.getAll(0, Int.MAX_VALUE)
         val cache = StoragePaths.cacheDir(ctx)
-        val thumbs = StoragePaths.thumbnailDir(ctx)
         var count = 0
         for (m in memes) {
             val f = cache.child(m.filename)
             if (f.exists && f.delete()) count++
-            thumbs.listFiles().forEach { t ->
-                if (t.name.startsWith("${m.id}_")) t.delete()
-            }
+            Thumbnailer.deleteThumbs(ctx, m)
         }
         db.deleteAll()
         return count
