@@ -8,7 +8,6 @@ import android.graphics.drawable.Drawable
 import android.os.Handler
 import android.os.Looper
 import android.util.LruCache
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.LinkedBlockingDeque
 import java.util.concurrent.ThreadFactory
 import java.util.concurrent.ThreadPoolExecutor
@@ -26,13 +25,14 @@ object ThumbLoader {
     private const val THUMB_SIZE = 150
     private const val ANIM_SAMPLE_TARGET = 300
     private const val WARM_UP_MAX = 400
+    private const val MAX_QUEUED_THUMBS = 128
 
     private val main = Handler(Looper.getMainLooper())
 
     @Volatile
     private var cache: LruCache<String, Bitmap>? = null
 
-    private val animatedFlags = ConcurrentHashMap<String, Boolean>()
+    private val animatedFlags = LruCache<String, Boolean>(4096)
 
     private val thumbQueue = LinkedBlockingDeque<Runnable>()
     private val thumbPool = ThreadPoolExecutor(
@@ -92,14 +92,14 @@ object ThumbLoader {
         val key = cacheKey(meme)
         val cached = cacheOf(context).get(key)
         if (cached != null) {
-            val known = animatedFlags[key]
+            val known = animatedFlags.get(key)
             main.post {
                 if (isCancelled()) return@post
                 onReady(cached, known ?: false)
                 if (known == null) {
                     submitThumb {
                         val animated = Thumbnailer.isAnimated(context, meme)
-                        animatedFlags[key] = animated
+                        animatedFlags.put(key, animated)
                         main.post {
                             if (!isCancelled()) onReady(cached, animated)
                         }
@@ -122,7 +122,7 @@ object ThumbLoader {
             } catch (e: Exception) {
                 false
             }
-            animatedFlags[key] = animated
+            animatedFlags.put(key, animated)
             main.post {
                 if (!isCancelled()) onReady(bitmap, animated)
             }
@@ -238,13 +238,17 @@ object ThumbLoader {
 
     fun clear() {
         cacheOfSafe()?.evictAll()
-        animatedFlags.clear()
+        animatedFlags.evictAll()
     }
 
     private fun cacheOfSafe(): LruCache<String, Bitmap>? = cache
 
     private fun submitThumb(task: Runnable) {
         if (thumbPool.isShutdown) return
+        // 队列有界：LIFO 下丢弃队尾（离视口最远的旧任务），避免快速滚动时无限持有视图回调
+        while (thumbQueue.size >= MAX_QUEUED_THUMBS) {
+            thumbQueue.pollLast() ?: break
+        }
         if (!thumbQueue.offerFirst(task)) {
             thumbPool.execute(task)
         }

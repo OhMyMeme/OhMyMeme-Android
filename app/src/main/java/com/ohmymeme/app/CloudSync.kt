@@ -609,9 +609,7 @@ object CloudSync {
                     try {
                         val ok = bk.downloadFile("$remoteDir/$sha.webp", tmp)
                         if (ok && tmp.length() > 0L) {
-                            val dst = thumbDir.child("$sha.webp")
-                            if (dst.exists) dst.delete()
-                            thumbDir.createFile("$sha.webp", "image/webp").writeFrom(tmp)
+                            Thumbnailer.putCloudThumb(ctx, sha, tmp.readBytes())
                             ready++
                         } else {
                             retry.add(sha)

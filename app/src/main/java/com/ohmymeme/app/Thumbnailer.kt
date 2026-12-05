@@ -3,12 +3,12 @@ package com.ohmymeme.app
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.util.LruCache
 import java.io.ByteArrayOutputStream
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 缩略图：命名统一为 `thumbnails/{sha256}.webp`（对齐桌面端），内容哈希使本地/云端共用同一文件；
- * 历史版本生成的 `{id}_{size}.png` 不再读取，启动时由 [migrateLegacy] 清理并按需重建。
+ * 历史版本生成的 `{id}_{size}.png` 不再复用（旧实现强制 150×150 拉伸，已失真），启动时由 [migrateLegacy] 清理。
  */
 object Thumbnailer {
 
@@ -19,14 +19,24 @@ object Thumbnailer {
     private val LEGACY_THUMB = Regex("^\\d+_\\d+\\.png$")
     private val TEMP_FILE = Regex("\\.tmp$")
 
-    /** 同一缩略图键的生成串行化，避免并发解码同一原图重复写盘 */
-    private val locks = ConcurrentHashMap<String, Any>()
+    private const val MISS_TTL_MS = 60_000L
+    private const val SOURCE_CACHE_ENTRIES = 1000
+    private const val MISS_CACHE_ENTRIES = 1024
+    private const val LOCK_STRIPES = 32
+
+    /** 同一缩略图键的读写串行化；固定条带避免按 meme 数量无限增长 */
+    private val lockStripes = Array(LOCK_STRIPES) { Any() }
+
+    private fun lockFor(key: String): Any =
+        lockStripes[(key.hashCode() and 0x7fffffff) % LOCK_STRIPES]
 
     private data class CachedSource(val root: String, val file: StorFile)
-    private val sourceCache = ConcurrentHashMap<String, CachedSource>()
-    /** 未命中的短时缓存：避免文件缺失时每次绑定都递归遍历整棵缓存目录 */
-    private val missingUntil = ConcurrentHashMap<String, Long>()
-    private const val MISS_TTL_MS = 60_000L
+    private val sourceCache by lazy { LruCache<String, CachedSource>(SOURCE_CACHE_ENTRIES) }
+    private val missingUntil by lazy { LruCache<String, Long>(MISS_CACHE_ENTRIES) }
+
+    /** 删除发生时递增，正在生成的任务据此放弃落盘，避免删除后又被写回 */
+    @Volatile
+    private var deleteEpoch = 0L
 
     /** 缩略图键：有内容哈希用哈希（与桌面端/云端一致），否则退回稳定 id */
     fun thumbKey(meme: Meme): String {
@@ -41,15 +51,14 @@ object Thumbnailer {
     fun getThumbBitmap(context: Context, meme: Meme, size: Int = DEFAULT_SIZE): Bitmap? {
         val dir = StoragePaths.thumbnailDir(context)
         val name = thumbFileName(meme)
-        decodeExisting(dir, name)?.let { return it }
-        val lock = locks.getOrPut(thumbKey(meme)) { Any() }
-        synchronized(lock) {
-            // 取锁后再查一次：并发的同键请求可能已经生成
+        val key = thumbKey(meme)
+        synchronized(lockFor(key)) {
             decodeExisting(dir, name)?.let { return it }
+            val epoch = deleteEpoch
             val source = findMemeFile(context, meme.filename) ?: return null
             val bitmap = decodeFit(source, size) ?: return null
             val bytes = encodeWebp(bitmap)
-            if (bytes != null) {
+            if (bytes != null && epoch == deleteEpoch) {
                 try {
                     dir.createFile(name, "image/webp").writeBytesAtomic(bytes)
                 } catch (e: Exception) {
@@ -69,38 +78,67 @@ object Thumbnailer {
         return bitmap
     }
 
-    /** 缩略图字节：已有文件直接读，缺失则生成后读回（供云端补传复用，避免重复解码原图） */
+    /** 缩略图字节：已有文件校验后读回，缺失或损坏则重新生成（供云端补传复用，避免重解原图） */
     fun thumbBytes(context: Context, meme: Meme): ByteArray? {
         val dir = StoragePaths.thumbnailDir(context)
         val name = thumbFileName(meme)
-        val existing = dir.child(name)
-        if (existing.exists) {
-            try {
-                return existing.readBytes()
-            } catch (e: Exception) {
-                android.util.Log.w(TAG, "read thumb failed for ${meme.filename}: $e")
+        val key = thumbKey(meme)
+        synchronized(lockFor(key)) {
+            val existing = dir.child(name)
+            if (existing.exists) {
+                try {
+                    val bytes = existing.readBytes()
+                    if (isValidImage(bytes)) return bytes
+                    existing.delete()
+                } catch (e: Exception) {
+                    android.util.Log.w(TAG, "read thumb failed for ${meme.filename}: $e")
+                }
             }
+            val bitmap = getThumbBitmap(context, meme) ?: return null
+            val bytes = encodeWebp(bitmap)
+            bitmap.recycle()
+            return bytes
         }
-        val bitmap = getThumbBitmap(context, meme) ?: return null
-        val bytes = encodeWebp(bitmap)
-        bitmap.recycle()
-        return bytes
     }
 
     /** 删除某表情的缩略图（新命名 + 历史 {id}_*.png），返回删除数量 */
     fun deleteThumbs(context: Context, meme: Meme): Int = deleteThumbs(context, listOf(meme))
 
-    /** 批量删除缩略图：只遍历一次目录，避免批量删除时按张重复列目录 */
+    /**
+     * 批量删除缩略图：只遍历一次目录；同哈希仍被其他行引用时保留哈希文件，
+     * 避免删除一行后另一行（同内容的别名）失去缩略图。
+     */
     fun deleteThumbs(context: Context, memes: Collection<Meme>): Int {
         if (memes.isEmpty()) return 0
-        var removed = 0
+        deleteEpoch++
+        val dir = StoragePaths.thumbnailDir(context)
+        val ids = memes.mapTo(HashSet()) { it.id }
         val names = memes.mapTo(HashSet()) { thumbFileName(it) }
+        val keepNames = HashSet<String>()
+        try {
+            val db = MemeDb.get(context)
+            memes.map { it.fileHash }.filter { SHA256.matches(it) }.distinct().forEach { hash ->
+                if (db.hashReferencedOutside(hash, ids)) keepNames.add("$hash.webp")
+            }
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "check shared thumb refs failed: $e")
+        }
         val legacyPrefixes = memes.map { "${it.id}_" }
-        StoragePaths.thumbnailDir(context).listFiles().forEach { f ->
-            if (f.isDirectory) return@forEach
-            val isTarget = f.name in names ||
-                (f.name.endsWith(".png") && legacyPrefixes.any { f.name.startsWith(it) })
-            if (isTarget && f.delete()) removed++
+        var removed = 0
+        try {
+            dir.listFiles().forEach { f ->
+                if (f.isDirectory) return@forEach
+                val isTarget = (f.name in names && f.name !in keepNames) ||
+                    (f.name.endsWith(".png") && legacyPrefixes.any { f.name.startsWith(it) })
+                if (!isTarget) return@forEach
+                // 与生成端使用同一键锁：删除期间不会再有写入把文件补回来
+                val key = f.name.removeSuffix(".webp")
+                synchronized(lockFor(key)) {
+                    if (f.delete()) removed++
+                }
+            }
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "delete thumbs failed: $e")
         }
         return removed
     }
@@ -127,35 +165,34 @@ object Thumbnailer {
         val rootKey = cacheDir.toString()
         val direct = cacheDir.child(filename)
         if (direct.exists) {
-            sourceCache[filename] = CachedSource(rootKey, direct)
+            sourceCache.put(filename, CachedSource(rootKey, direct))
             return direct
         }
-        sourceCache[filename]?.let { cached ->
+        sourceCache.get(filename)?.let { cached ->
             if (cached.root == rootKey && cached.file.exists) return cached.file
             sourceCache.remove(filename)
         }
         val missKey = "$rootKey|$filename"
-        val until = missingUntil[missKey]
+        val until = missingUntil.get(missKey)
         if (until != null && System.currentTimeMillis() < until) return null
+        missingUntil.remove(missKey)
         val hit = cacheDir.listFilesRecursive().firstOrNull { !it.isDirectory && it.name == filename }
         if (hit != null) {
-            sourceCache[filename] = CachedSource(rootKey, hit)
-            missingUntil.remove(missKey)
+            sourceCache.put(filename, CachedSource(rootKey, hit))
         } else {
-            missingUntil[missKey] = System.currentTimeMillis() + MISS_TTL_MS
+            missingUntil.put(missKey, System.currentTimeMillis() + MISS_TTL_MS)
         }
         return hit
     }
 
-    /** 导入/扫描后调用：新文件可能命中此前的缺失缓存 */
+    /** 导入/扫描/恢复后调用：新文件可能命中此前的缺失缓存 */
     fun clearMissing() {
-        missingUntil.clear()
+        missingUntil.evictAll()
     }
 
     fun clearCaches() {
-        sourceCache.clear()
-        missingUntil.clear()
-        locks.clear()
+        sourceCache.evictAll()
+        missingUntil.evictAll()
     }
 
     fun cloudThumbFile(context: Context, sha256: String): StorFile? {
@@ -165,8 +202,21 @@ object Thumbnailer {
     }
 
     fun cloudThumbBitmap(context: Context, sha256: String): Bitmap? {
-        val thumb = cloudThumbFile(context, sha256) ?: return null
-        return decodeStorFile(thumb)
+        if (sha256.isEmpty()) return null
+        synchronized(lockFor("cloud:$sha256")) {
+            val thumb = cloudThumbFile(context, sha256) ?: return null
+            return decodeStorFile(thumb)
+        }
+    }
+
+    /** 云端缩略图落盘：下载端与读取端共用同一键锁，避免读到写了一半的文件 */
+    fun putCloudThumb(context: Context, sha256: String, bytes: ByteArray) {
+        if (!SHA256.matches(sha256) || bytes.isEmpty()) return
+        synchronized(lockFor("cloud:$sha256")) {
+            StoragePaths.thumbnailDir(context)
+                .createFile("$sha256.webp", "image/webp")
+                .writeBytesAtomic(bytes)
+        }
     }
 
     /** 原图是否动图：GIF 直接按扩展名判定，WebP 读文件头（需真实/SAF 读取一次） */
@@ -177,6 +227,17 @@ object Thumbnailer {
         val file = findMemeFile(context, meme.filename) ?: return false
         return try {
             FileUtils.isAnimatedFile(file)
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    private fun isValidImage(bytes: ByteArray): Boolean {
+        if (bytes.isEmpty()) return false
+        return try {
+            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            bitmap?.recycle()
+            bitmap != null
         } catch (e: Exception) {
             false
         }

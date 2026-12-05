@@ -27,7 +27,7 @@ ConfigStore + CryptoUtil ──► config.json（密钥 AES-GCM 加密）
 - **存储结构对齐桌面端** — 表 schema、列名、重命名规则、缩略图命名、去重逻辑逐条对照，不得随意改动
 - **增改同步** — 新功能/新文件必须同步更新 `README.md`、`CONTRIBUTING.md` 和 `AGENTS.md`（用户可见改动进 README，构建/签名/CI 信息进 CONTRIBUTING，实现细节进 AGENTS）
 - **无 emoji**（除非用户要求）
-- **代码风格** — 无冗余注释；单线程 Executor 跑数据库/IO，`runOnUiThread` 回主线程更新 UI；Kotlin 按语言惯例写类型标注
+- **代码风格** — 无冗余注释；数据库/网络 IO 用单线程 Executor，缩略图解码用受限线程池，`runOnUiThread` 回主线程更新 UI；Kotlin 按语言惯例写类型标注
 - 使用中文回答用户的问题（除非用户要求其他语言）
 
 ## 关键目录
@@ -37,7 +37,7 @@ app/src/main/
     MainActivity.kt     # 主界面：导入/刷新/搜索/网格 + 空状态
     SettingsActivity.kt # 设置页：loadConfig/saveConfig/reset 接真实配置
     ChipAdapter.kt      # 分组胶囊适配器（仅 COLLECTION 样式）
-    MemeGridAdapter.kt  # 表情网格，异步缩略图加载，按 meme.id 打 tag 防错位；整理模式勾选态
+    MemeGridAdapter.kt  # 表情网格，异步缩略图加载，按绑定令牌防错位；整理模式勾选态
     Meme.kt             # 数据模型（对应 memes 表，含 stego/fromStego 字段）
     MemeDb.kt           # SQLite 封装（7 表 + 索引 + 列迁移）
     ConfigStore.kt      # JSON 配置（桌面端 config.py 字段 + 安卓专有 hide_from_gallery）
@@ -137,7 +137,7 @@ Android/data/com.ohmymeme.app/
 - 云端辅助：`cloudThumbBitmap` 读 `{sha}.webp`；`thumbBytes` 优先复用已生成缩略图（补传不再重解原图）；`isAnimated` GIF 按扩展名、WebP 读文件头
 
 ### 网格加载（MemeGridAdapter.kt）
-- 缩略图与动图统一走进程级 `ThumbLoader`：`LruCache` 按内容哈希缓存、2 线程 LIFO 缩略图池 + 独立单线程动图池，`img.tag = meme.id` 防复用错位，`onViewRecycled` 停动画并清 tag
+- 缩略图与动图统一走进程级 `ThumbLoader`：`LruCache` 按内容哈希缓存、2 线程 LIFO 缩略图池 + 独立单线程动图池，每次绑定独立令牌防复用错位，`onViewRecycled` 停动画并清 tag
 - 占位图用 `ic_photo` + muted 色，加载后 `setColorFilter(null)` + `setImageTintList(null)` 清色/清 XML tint
 - 名称取 `original_name`，为空回退文件名去扩展名
 - **动图渲染**（对应桌面端 webui `m.is_animated && m.auto_play_gif`）：先显示静态缩略图，再在独立线程用 `ImageDecoder` + `AnimatedImageDrawable`（`setTargetSampleSize` 300）解码原图并替换；`auto_play_gif` 关闭时只用静态缩略图，失败保留缩略图

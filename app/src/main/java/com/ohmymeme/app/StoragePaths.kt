@@ -6,6 +6,7 @@ import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.SystemClock
 import android.os.storage.StorageManager
 import android.provider.DocumentsContract
 import java.io.File
@@ -32,9 +33,13 @@ object StoragePaths {
     @Volatile
     private var treeCache: Uri? = null
     private val dirCache = ConcurrentHashMap<String, StorFile>()
+    @Volatile
+    private var dirsVerifiedAt = 0L
+    private const val DIR_VERIFY_INTERVAL_MS = 2_000L
 
     private fun invalidateDirCache() {
         dirCache.clear()
+        dirsVerifiedAt = 0L
         Thumbnailer.clearCaches()
         ThumbLoader.clear()
     }
@@ -90,9 +95,11 @@ object StoragePaths {
         dir.mkdirs()
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().putString(KEY_DATA_DIR, dir.absolutePath).apply()
-        dataDirCache = dir
-        dataDirLoaded = true
-        invalidateDirCache()
+        synchronized(this) {
+            dataDirCache = dir
+            dataDirLoaded = true
+            invalidateDirCache()
+        }
         android.util.Log.d(TAG, "setDataDir ${dir.absolutePath}")
     }
 
@@ -114,10 +121,11 @@ object StoragePaths {
     fun setDataTree(context: Context, uri: Uri) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().putString(KEY_DATA_TREE, uri.toString()).apply()
-        treeCache = uri
-        treeLoaded = true
-        dirCache.clear()
-        invalidateDirCache()
+        synchronized(this) {
+            treeCache = uri
+            treeLoaded = true
+            invalidateDirCache()
+        }
         android.util.Log.d(TAG, "setDataTree $uri")
     }
 
@@ -134,11 +142,13 @@ object StoragePaths {
             }
         }
         prefs.edit().remove(KEY_DATA_DIR).remove(KEY_DATA_TREE).apply()
-        dataDirCache = null
-        dataDirLoaded = false
-        treeCache = null
-        treeLoaded = false
-        invalidateDirCache()
+        synchronized(this) {
+            dataDirCache = null
+            dataDirLoaded = false
+            treeCache = null
+            treeLoaded = false
+            invalidateDirCache()
+        }
     }
 
     /**
@@ -219,28 +229,49 @@ object StoragePaths {
         }
     }
 
-    /** 数据根：SAF 模式下为用户选择的树；否则为真实路径 localdata 目录 */
+    /** 数据根：SAF 模式下为用户选择的树；否则为真实路径 localdata 目录。缓存使用 applicationContext 防泄漏 */
     fun dataRoot(context: Context): StorFile =
         dirCache["root"] ?: synchronized(this) {
             dirCache["root"] ?: run {
+                val app = context.applicationContext
                 val tree = dataTreeUri(context)
                 val root = if (tree != null) {
-                    StorFile.safRoot(context, tree)
+                    StorFile.safRoot(app, tree)
                 } else {
-                    StorFile.real(context, dataDir(context))
+                    StorFile.real(app, dataDir(context))
                 }
                 dirCache["root"] = root
                 root
             }
         }
 
-    fun cacheDir(context: Context): StorFile = dirCache["cache"] ?: synchronized(this) {
-        dirCache["cache"] ?: dataRoot(context).childOrCreateDir("cache").also { dirCache["cache"] = it }
-    }
+    fun cacheDir(context: Context): StorFile =
+        cachedDir(context, "cache") { root -> root.childOrCreateDir("cache") }
 
-    fun thumbnailDir(context: Context): StorFile = dirCache["thumbnails"] ?: synchronized(this) {
-        dirCache["thumbnails"] ?: dataRoot(context).childOrCreateDir("thumbnails").also {
-            dirCache["thumbnails"] = it
+    fun thumbnailDir(context: Context): StorFile =
+        cachedDir(context, "thumbnails") { root -> root.childOrCreateDir("thumbnails") }
+
+    /**
+     * 目录缓存：按间隔校验 SAF 文档是否仍存在（提供方可能移除目录），
+     * 失效时重新解析/创建，避免一直复用陈旧句柄。
+     */
+    private fun cachedDir(context: Context, name: String, create: (StorFile) -> StorFile): StorFile {
+        val cached = dirCache[name]
+        if (cached != null) {
+            val now = SystemClock.elapsedRealtime()
+            if (now - dirsVerifiedAt < DIR_VERIFY_INTERVAL_MS) return cached
+            if (cached.exists) {
+                dirsVerifiedAt = now
+                return cached
+            }
+            dirCache.remove(name)
+        }
+        synchronized(this) {
+            val again = dirCache[name]
+            if (again != null && again.exists) return again
+            val created = create(dataRoot(context))
+            dirCache[name] = created
+            return created
         }
     }
 

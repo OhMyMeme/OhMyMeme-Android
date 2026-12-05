@@ -123,7 +123,9 @@ class MemeGridAdapter(
         (img.drawable as? AnimatedImageDrawable)?.stop()
         img.setImageResource(R.drawable.ic_photo)
         img.setColorFilter(context.getColor(R.color.muted))
-        img.tag = meme.id
+        // 每次绑定使用独立令牌：云行复用负 id 或列表内 id 变化时，旧回调不会写进当前视图
+        val bindToken = Any()
+        img.tag = bindToken
         name.text = meme.originalName.ifEmpty { meme.filename.substringBeforeLast('.') }
         // 云卡片：名称左让位云角标（对齐桌面端 .cloud-card .meme-name 的 padding-left: 30px）
         val namePadDp = if (meme.cloud) 30f else 7f
@@ -180,10 +182,10 @@ class MemeGridAdapter(
                 true
             }
         }
-        val id = meme.id
+        val isCancelled = { img.tag !== bindToken }
         if (meme.cloud) {
             ThumbLoader.cached(context, meme)?.let { applyThumb(img, it) }
-            ThumbLoader.loadCloudThumb(context, meme, { img.tag != id }) { bitmap ->
+            ThumbLoader.loadCloudThumb(context, meme, isCancelled) { bitmap ->
                 applyThumb(img, bitmap)
             }
             return
@@ -191,7 +193,7 @@ class MemeGridAdapter(
         ThumbLoader.cached(context, meme)?.let { applyThumb(img, it) }
         val autoPlay = ConfigStore.getBoolean(context, "auto_play_gif", true)
         val isGif = meme.mimeType.endsWith("gif") || meme.filename.lowercase().endsWith(".gif")
-        ThumbLoader.loadThumb(context, meme, { img.tag != id }) { bitmap, animated ->
+        ThumbLoader.loadThumb(context, meme, isCancelled) { bitmap, animated ->
             applyThumb(img, bitmap)
             badge.text = when {
                 meme.fromStego == 1 -> context.getString(R.string.badge_stego)
@@ -200,8 +202,8 @@ class MemeGridAdapter(
             }
             badge.visibility = if (meme.fromStego == 1 || animated) View.VISIBLE else View.GONE
             if (animated && autoPlay) {
-                ThumbLoader.loadAnimated(context, meme, { img.tag != id }) { drawable ->
-                    if (drawable != null && img.tag == id) {
+                ThumbLoader.loadAnimated(context, meme, isCancelled) { drawable ->
+                    if (drawable != null && img.tag === bindToken) {
                         img.setColorFilter(null)
                         img.setImageTintList(null)
                         img.setImageDrawable(drawable)

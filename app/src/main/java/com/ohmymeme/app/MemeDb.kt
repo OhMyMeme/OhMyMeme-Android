@@ -576,6 +576,24 @@ class MemeDb(context: Context) {
         return queryOne("SELECT * FROM memes WHERE file_hash=? LIMIT 1", arrayOf(fileHash))
     }
 
+    /** 是否有待删除集合之外的行仍引用该哈希（缩略图按哈希共享，删除时不能误删） */
+    fun hashReferencedOutside(fileHash: String, excludeIds: kotlin.collections.Collection<Long>): Boolean {
+        if (fileHash.isEmpty()) return false
+        val args = mutableListOf(fileHash)
+        val sql = if (excludeIds.isEmpty()) {
+            "SELECT 1 FROM memes WHERE file_hash=? LIMIT 1"
+        } else {
+            args.addAll(excludeIds.map { it.toString() })
+            val placeholders = excludeIds.joinToString(",") { "?" }
+            "SELECT 1 FROM memes WHERE file_hash=? AND id NOT IN ($placeholders) LIMIT 1"
+        }
+        return try {
+            db.rawQuery(sql, args.toTypedArray()).use { it.moveToFirst() }
+        } catch (e: Exception) {
+            false
+        }
+    }
+
     fun getByStegoOf(fileHash: String): Meme? {
         return queryOne("SELECT * FROM memes WHERE stego_of_hash=? LIMIT 1", arrayOf(fileHash))
     }
