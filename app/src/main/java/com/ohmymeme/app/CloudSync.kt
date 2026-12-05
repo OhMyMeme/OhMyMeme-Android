@@ -426,6 +426,17 @@ object CloudSync {
 
     fun manifestOrderCached(ctx: Context): List<String> = manifestOrder(loadCloudManifest(ctx))
 
+    /** 云端清单中是否仍有该内容哈希（删除本地表情时用于保留云行缩略图） */
+    fun isCloudReferenced(ctx: Context, sha256: String): Boolean {
+        if (sha256.isEmpty()) return false
+        val manifest = loadCloudManifest(ctx) ?: return false
+        val memes = manifest.optJSONArray("memes") ?: return false
+        for (i in 0 until memes.length()) {
+            if (memes.optJSONObject(i)?.optString("sha256") == sha256) return true
+        }
+        return false
+    }
+
     /** 云端清单分组子树序（本组 filenames 在前，递归子组接后）；未找到返回空列表 */
     fun cloudCollectionOrder(ctx: Context, collectionId: Long): List<String> {
         val manifest = loadCloudManifest(ctx) ?: return emptyList()
@@ -609,9 +620,7 @@ object CloudSync {
                     try {
                         val ok = bk.downloadFile("$remoteDir/$sha.webp", tmp)
                         if (ok && tmp.length() > 0L) {
-                            val dst = thumbDir.child("$sha.webp")
-                            if (dst.exists) dst.delete()
-                            thumbDir.createFile("$sha.webp", "image/webp").writeFrom(tmp)
+                            Thumbnailer.putCloudThumb(ctx, sha, tmp.readBytes())
                             ready++
                         } else {
                             retry.add(sha)
@@ -670,7 +679,7 @@ object CloudSync {
                     } else if (bk.fileExists("$remoteDir/$sha.webp")) {
                         continue
                     }
-                    val bytes = Thumbnailer.cloudThumbWebpBytes(ctx, m.filename) ?: continue
+                    val bytes = Thumbnailer.thumbBytes(ctx, m) ?: continue
                     val tmp = File(ctx.cacheDir, "tpush-${System.nanoTime()}.tmp")
                     try {
                         tmp.writeBytes(bytes)
@@ -1901,19 +1910,21 @@ object CloudSync {
         }
         if (removeLocal) {
             var removed = 0
-            val thumbs = StoragePaths.thumbnailDir(ctx)
+            val removedRows = mutableListOf<Meme>()
             for (fname in local.keys) {
                 if (fname in remote) continue
                 val row = db.getByFilename(fname)
                 if (row != null) {
-                    thumbs.listFiles().forEach { t ->
-                        if (t.name.startsWith("${row.id}_")) t.delete()
-                    }
+                    removedRows.add(row)
                     db.deleteMeme(row.id)
                 }
                 val f = cacheDir.child(fname)
                 if (f.exists && f.delete()) removed++
             }
+            val keepHashes = removedRows.mapNotNull { m ->
+                m.fileHash.takeIf { it.isNotEmpty() && isCloudReferenced(ctx, it) }
+            }.toSet()
+            Thumbnailer.deleteThumbs(ctx, removedRows, keepHashes)
             applyRemoteOrder(ctx, data)
             applyRemoteTags(ctx, data)
             applyRemoteFavorites(ctx, data)
@@ -2066,15 +2077,15 @@ object CloudSync {
         val db = MemeDb.get(ctx)
         val memes = db.getAll(0, Int.MAX_VALUE)
         val cache = StoragePaths.cacheDir(ctx)
-        val thumbs = StoragePaths.thumbnailDir(ctx)
         var count = 0
         for (m in memes) {
             val f = cache.child(m.filename)
             if (f.exists && f.delete()) count++
-            thumbs.listFiles().forEach { t ->
-                if (t.name.startsWith("${m.id}_")) t.delete()
-            }
         }
+        val keepHashes = memes.mapNotNull { m ->
+            m.fileHash.takeIf { it.isNotEmpty() && isCloudReferenced(ctx, it) }
+        }.toSet()
+        Thumbnailer.deleteThumbs(ctx, memes, keepHashes)
         db.deleteAll()
         return count
     }

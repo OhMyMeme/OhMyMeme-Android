@@ -825,6 +825,9 @@ class SettingsActivity : AppCompatActivity() {
                 }
                 // 恢复会替换 config.json，先重载再按新配置维护 .nomedia；被索引过的图片需强制重扫
                 ConfigStore.reload(this)
+                Thumbnailer.migrateLegacy(this)
+                Thumbnailer.clearCaches()
+                ThumbLoader.clear()
                 val galleryOk = StoragePaths.applyGalleryVisibility(this, forceRescan = true)
                 runOnUiThread {
                     btn.isEnabled = true
