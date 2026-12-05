@@ -10,7 +10,7 @@ MainActivity / SettingsActivity
 MemeDb (SQLite WAL) ──► files/memes.db
 StoragePaths          ──► config:Android/data/com.ohmymeme.app/  localdata:files/
 ConfigStore + CryptoUtil ──► config.json（密钥 AES-GCM 加密）
-    CacheScanner / MemeImporter / Thumbnailer ──► data/cache/、data/thumbnails/
+    CacheScanner / MemeImporter / Thumbnailer / ThumbLoader ──► data/cache/、data/thumbnails/
     CloudSync ──► 远端 memes/ + meme-index.json（FTP/S3/R2/WebDAV）
 ```
 
@@ -54,7 +54,7 @@ app/src/main/
     GifEncoder.kt       # 自研最小 GIF 编码器（median cut 256 色 + LZW，与 GifFrameDecoder 严格对应）
     GifStego.kt         # STG3 隐写检测 + 7 模式解码 + encode 写入（FULL/LZMA/WebP 候选）+ 自研 PNG 编码
     AndroidGifDecoder.kt# 设备端 WebP→RGBA（反预乘 alpha）
-    Thumbnailer.kt      # 缩略图生成 {id}_{size}.png
+    Thumbnailer.kt      # 缩略图生成 {sha256}.webp
     MemeCopyProcessor.kt# 复制处理：分享前按 copy_resize_mode 仅改后缀为 GIF（默认）/ 缩放 WebP / 转 GIF / 转隐写 GIF；copy_avoid_webp 开关走 avoidWebp（静态 WebP→PNG/JPG，动图回退原图）
     WebpAnim.kt         # 动画 WebP 解析（RIFF/VP8X/ANIM/ANMF 子块）+ 帧包装，供 WebP→GIF
     BackupManager.kt    # 设置页 ZIP 备份/恢复（db+config+cache+thumbnails，staging 校验防路径穿越）
@@ -78,7 +78,7 @@ Android/data/com.ohmymeme.app/
 └── files/                            ← localdata（对应桌面端 %LOCALAPPDATA%/OhMyMeme）
     ├── memes.db                      ← 始终在真实路径，不随 SAF 存储位置迁移
     ├── cache/                        ← 导入原图，命名 {sha256前16位}{ext}（默认位置）
-    └── thumbnails/                   ← {meme_id}_{size}.png（默认位置）
+    └── thumbnails/                   ← {sha256}.webp（默认位置，与桌面端同款）
 ```
 - 用户可在首次运行或设置页经 SAF（`ACTION_OPEN_DOCUMENT_TREE`）选择数据位置：
   - 选中后 `StoragePaths.persistDataTree` 取持久化读写权限并写入探针校验
@@ -119,9 +119,9 @@ Android/data/com.ohmymeme.app/
 ### 从手机QQ缓存导入（ShizukuBridge.kt + QqCacheImporter.kt）
 - **前提**：需安装并启动 Shizuku（ADB/root 授权）；manifest 声明 `rikka.shizuku.ShizukuProvider`（`${applicationId}.shizuku`，INTERACT_ACROSS_USERS_FULL 保护）与 `<queries>`（`moe.shizuku.privileged.api`），依赖 `dev.rikka.shizuku:api/provider` 13.1.5（`libs.versions.toml`）
 - **权限三态**（`ShizukuBridge`）：`available()`（`pingBinder`）→ `hasPermission()`（`checkSelfPermission`）→ `requestPermission`，结果经 `MainActivity.qqPermissionListener`（`Shizuku.addRequestPermissionResultListener`，onCreate 注册 / onDestroy 移除）回调 `beginQqScan()`；未安装/未授权分别 Toast 引导
-- **远程执行**：`Shizuku.newProcess` 在 13.1.5 为 private（规划 API 14 移除）→ 反射调用；`exec` 走 `sh -c` 返回退出码 + stdout 文本，`readFile` 直接 `cat` 取字节，stderr 由 daemon 线程排空防管道写满死锁
-- **扫描**（对应桌面端 `adb_util` 路径发现，改为手机获取自身缓存）：候选根 = `/storage/emulated/0`、`/sdcard`、`/storage/*` 外置卷 × 后缀（`QQ_Favorite` 桌面同款 / `chatpic` 含 chatraw·chatimg·chatthumb / `files/tencent/MicroMsg/.emotionsm`）；单条命令 `for d in …; [ -d "$d" ] && readlink -f | sort -u` 归一去重（`/sdcard` 与主存储同源不重复），逐根 `find -type f` + `stat -c %s` 输出「size<TAB>path」行解析（跳过 stat 失败、相对路径、`.nomedia` 与 `SKIP_EXT` 非图片扩展名；无扩展名/未知扩展名保留交魔数判定）；候选与根经 `shellQuote` 单引号包裹防注入，结果按根 + 路径排序去重
-- **可视化选择界面**（`dialog_qq_import.xml`，仿桌面端添加分组双栏弹窗）：顶部搜索框（命中文件名时右栏跨目录过滤，标签用 `displayLabel` 带相对路径）；左栏目录列表（`dirLabel` 根相对路径 + 总数/已选数，`simple_list_item_activated_1` 单选高亮），右栏文件多选列表（`fileNameLabel` 文件名 + 体积，`simple_list_item_multiple_choice`，跨目录勾选状态按 path 集合持久）；右栏头「全选/清空」一键切换全部文件 + 「（已选 n）」计数；「导入」→ `importSelected`（逐文件 >20MiB 跳过计入 rejected → `MemeImporter.importBytes` 去重/上限/魔数/隐写全链路）；「转存到…」→ 系统 `ACTION_OPEN_DOCUMENT_TREE` 每次让用户指定目录（不持久化授权）→ `exportSelected`（单文件 ≤64MiB 整读 → `exportName` 魔数补正扩展名（QQ 存 .jpg 实为 png/webp，无扩展名补全）→ `contentResolver.openOutputStream` 写入）
+- **远程执行**：`Shizuku.newProcess` 在 13.1.5 为 private → 反射调用；`exec` 走 `sh -c` 返回退出码 + stdout 文本，`readFile` 直接 `cat` 取字节，stderr 由 daemon 线程排空防管道写满死锁
+- **扫描**（对应桌面端 `adb_util` 路径发现，改为手机获取自身缓存）：候选根 = `/storage/emulated/0`、`/sdcard`、`/storage/*` 外置卷 × 后缀（`QQ_Favorite` 桌面同款 / `chatpic` 含 chatraw·chatimg·chatthumb / `files/tencent/MicroMsg/.emotionsm`）；单条命令 `for d in …; [ -d "$d" ] && readlink -f | sort -u` 归一去重，逐根 `find -type f` + `stat -c %s` 输出「size<TAB>path」行解析（跳过 stat 失败、相对路径、`.nomedia` 与 `SKIP_EXT` 非图片扩展名；无扩展名/未知扩展名保留交魔数判定）；候选与根经 `shellQuote` 单引号包裹防注入，结果按根 + 路径排序去重
+- **可视化选择界面**（`dialog_qq_import.xml`，仿桌面端添加分组双栏弹窗）：顶部搜索框（命中文件名时右栏跨目录过滤，标签用 `displayLabel` 带相对路径）；左栏目录列表（`dirLabel` 根相对路径 + 总数/已选数，`simple_list_item_activated_1` 单选高亮），右栏文件多选列表（`fileNameLabel` 文件名 + 体积，`simple_list_item_multiple_choice`，跨目录勾选状态按 path 集合持久）；右栏头「全选/清空」一键切换全部文件 + 「（已选 n）」计数；「导入」→ `importSelected`（逐文件 >20MiB 跳过计入 rejected → `MemeImporter.importBytes` 去重/上限/魔数/隐写全链路）；「转存到…」→ 系统 `ACTION_OPEN_DOCUMENT_TREE` 每次让用户指定目录（不持久化授权）→ `exportSelected`（单文件 ≤64MiB 整读 → `exportName` 魔数补正扩展名→ `contentResolver.openOutputStream` 写入）
 - **进度**：两路均复用共享 `SyncProgressDialog`（`report` 累计字节，`syncExecutor` 后台执行），完成 Toast 汇总（导入复用 `import_done`/`import_rejected`/`import_errors`，转存 `qq_export_done`）；单测 `QqCacheImporterTest`（18 例）
 
 ### 缓存扫描（CacheScanner.kt）
@@ -131,16 +131,16 @@ Android/data/com.ohmymeme.app/
 - **`.nomedia` 标记**（`StoragePaths.applyGalleryVisibility`）：启动（MainActivity executor）、改存储位置（`applyStorageTree`）、恢复备份（重载配置后，`forceRescan=true`）、向导选目录、重置配置后调用；`configRoot`/`dataDir` 真实目录始终写入；自定义 SAF 目录按 `hide_from_gallery`（设置页「在系统相册中隐藏表情缓存」，默认开，默认位置下开关禁用）在**树根**与 `cache`/`thumbnails` 创建或删除 `.nomedia`（树根隐藏整棵目录，子目录兜底顶级目录被忽略的情况），关闭前弹确认；`synchronized` 串行化，标记变化才重扫：隐藏时按目录重扫更新子树，恢复可见时按图片文件重编入；返回标记操作是否全部成功，设置页失败时 Toast `hide_gallery_apply_failed`；`resolveTreeUriPath` 只接受 `com.android.externalstorage.documents`，canonical 校验在卷内并支持卷 UUID→`StorageVolume.directory`（API 30+），防伪造文档 ID 越界；`.nomedia` 不入库、不进备份，云端 push/pull、LAN push、缩略图补传以 DB 驱动故不会上传，`remove_local`/`deleteAllLocal` 亦不触碰
 
 ### 缩略图（Thumbnailer.kt）
-- 命名 `{meme_id}_{size}.png`，存在即复用（与桌面端一致）
-- `findMemeFile` 先查缓存根目录，再递归遍历，返回 `StorFile`（对应桌面端 `_find_meme_file`）
-- `getThumbBitmap(context, memeId, filename, size)` 读现有缩略图或生成：BitmapFactory `inSampleSize` 先按 2×size 降采样，再 createScaledBitmap 到 150×150，保存 PNG；缓存/缩略图均经 `StorFile` 读写（SAF content URI 或真实路径）
-- 云端直接使用辅助：`cloudThumbFile(sha256)` 指向 `thumbnails/{sha256}.webp`、`cloudThumbBitmap` 读云缩略图（文件缺失/解码失败回退占位）、`cloudThumbWebpBytes` 把原图缩放到最长边 150px（宽高比不变）编码 WebP q85（API≥30 走 `WEBP_LOSSY`，低版本 `LOSSY`），`decodeFit(bytes, maxEdge)` 为共用降采样解码
+- 命名 `thumbnails/{sha256}.webp`（64 位哈希优先，缺失回退 `id_{id}.webp`），与桌面端/云端共用同一文件；旧 `{id}_{size}.png` 由启动迁移清理
+- `getThumbBitmap(context, meme, size)`：命中即解码；否则 `decodeFit` 按最长边等比缩到 150（不放大）编码 WebP q85，`writeBytesAtomic` 落盘；同一键加锁防并发重写
+- `findMemeFile` 先查缓存根再递归遍历，命中结果按缓存目录缓存（切换存储自动失效），对应桌面端 `_find_meme_file`
+- 云端辅助：`cloudThumbBitmap` 读 `{sha}.webp`；`thumbBytes` 优先复用已生成缩略图（补传不再重解原图）；`isAnimated` GIF 按扩展名、WebP 读文件头
 
 ### 网格加载（MemeGridAdapter.kt）
-- 单线程 Executor 后台生成/解码缩略图，`img.tag = meme.id` 防列表复用错位
+- 缩略图与动图统一走进程级 `ThumbLoader`：`LruCache` 按内容哈希缓存、2 线程 LIFO 缩略图池 + 独立单线程动图池，`img.tag = meme.id` 防复用错位，`onViewRecycled` 停动画并清 tag
 - 占位图用 `ic_photo` + muted 色，加载后 `setColorFilter(null)` + `setImageTintList(null)` 清色/清 XML tint
 - 名称取 `original_name`，为空回退文件名去扩展名
-- **动图渲染**（对应桌面端 webui `m.is_animated && m.auto_play_gif`）：后台判 `isAnimatedFile`（`FileUtils.isAnimatedFile`：GIF89a 头或 RIFF+WEBP+ANIM；webp 直查 cache 根避免全目录遍历），且 `ConfigStore` 的 `auto_play_gif` 为 true 时用 `ImageDecoder` + `AnimatedImageDrawable`（`setTargetSampleSize` 目标 300）播放原图，否则用静态缩略图；动画解码失败回退缩略图
+- **动图渲染**（对应桌面端 webui `m.is_animated && m.auto_play_gif`）：先显示静态缩略图，再在独立线程用 `ImageDecoder` + `AnimatedImageDrawable`（`setTargetSampleSize` 300）解码原图并替换；`auto_play_gif` 关闭时只用静态缩略图，失败保留缩略图
 - 右上角 badge：GIF / WebP（动图）/ 隐写导入（`fromStego==1`），`bg_badge.xml` 蓝底圆角
 - **云行分支**（`meme.cloud`）：点击直接交 `onItemClick`（整理模式不勾选、不发起分享前置；下载中点击被吞防重复触发）、长按吞掉（不弹菜单不启动拖拽），隐藏右上「⋯」按钮 / 勾选徽标 / 拖拽 handle，左下角 `tv_cloud_badge` 云朵图标角标（`ic_cloud` 白色描边 24dp + `bg_cloud_badge` 半透明黑圆底，18dp + 3.5dp padding，对齐桌面端 `.cloud-badge`）；缩略图走 `Thumbnailer.cloudThumbBitmap`（`thumbnails/{sha256}.webp`，缺则占位），动图不预解码播放
 - **下载遮罩与退场动画**：整卡 `cloud_mask`（`bg_cloud_mask` 半透明黑 8dp 圆角 + 「下载中…」，`item_meme.xml` 置于最顶层）；下载状态存 `MemeGridAdapter` 伴生对象 `downloadingIds`（跨 reloadData 重建 adapter 不丢，bind 时按 `meme.cloud && downloadingIds.contains(id)` 显隐并 `clipBounds=null` 复位）；`setDownloading(id, active)` 增删 + `notifyItemChanged`，`wipeDownloadingMask(id, onWiped)` 用 `ValueAnimator` 驱动 `clipBounds = Rect(0, top, w, h)` 自上而下 0.40s 擦除退场（holder 不可见时直接回调），动画结束清状态并回调 MainActivity 刷新+分享；下载失败即时摘遮罩
@@ -148,12 +148,13 @@ Android/data/com.ohmymeme.app/
 ### 网格刷新与滚动保持（MainActivity.reloadData）
 - 视图标识 `viewKeyOf`（标签按 `长度:内容` 编码防撞车）未变即刷新，用 `ScrollAnchor`（首可见行锚点键 + 相对内容区偏移）复位，重建 adapter 会丢滚动状态；云行 id 随清单漂移故按文件名；换视图显式 `scrollToPosition(0)`
 - 被点击的表情移到最近使用首位，锚点须跳过它，否则位置 0 的负偏移失效回顶部；接替刷新沿用跳过项
+- 搜索 250ms 防抖；缩略图先 `ThumbLoader.cached` 上屏，刷新/回滚命中内存缓存不再读盘解码，`reloadData` 重建 adapter 只做 rebind
 - 分享仅最近使用视图或侧栏可见时重载，视图与可见性都在落库回调里现取；收起置 `sidebarBarsDirty`，展开（`animateSidebar`）先补刷再滑动
 
 ### 长按右键菜单（MainActivity.kt）
 - `menu/menu_meme.xml`：重命名 / 收藏（标题随状态切换）/ 打标签 / 添加分组 / 加入小分组（仅查看具体分组时显示）/ 从分组移除 / 从最近使用中删除 / 删除（红），对齐桌面端 webui 右键菜单
 - 「添加分组」走两段式 `promptAddCollection`（对齐桌面端 CollectionBuilder 的精简版）：`dialog_add_collection.xml` 输入新分组名创建，或从「加入已有分组」列表（仅 id>0 真实分组，`item_add_collection_row.xml`）点选即加入
-- 删除走 `deleteMemeFiles`：删物理文件（`Thumbnailer.findMemeFile`）+ 删 `{id}_*.png` 缩略图 + `deleteMeme` 删库，与桌面端一致
+- 删除走 `deleteMemeFiles`：删物理文件（`Thumbnailer.findMemeFile`）+ 删 `{sha}.webp` 与历史 `{id}_*.png` 缩略图 + `deleteMeme` 删库，与桌面端一致
 - 设置页用 Activity Result API（`registerForActivityResult`，`settingsLauncher`）打开，返回 `RESULT_OK` 后 `reloadData()` 使配置（如动图开关）立即生效；导入/选目录/设置统一走 `ActivityResultContracts.StartActivityForResult`
 
 ### 分组胶囊过滤（MainActivity.kt）
@@ -242,7 +243,7 @@ Android/data/com.ohmymeme.app/
 - **云端直接使用（cloud_direct，默认开）**：主界面默认视图把远端 `memes/` 中尚未下载的表情合并展示（带「云」角标），仅在无关键词/标签/分组过滤的全局视图合并
   - 清单缓存：`loadCloudManifest`（内存 → `dataDir/cloud-index.json` 文件双层，损坏/不存在回退 null）、`refreshCloudManifest`（`downloadIndex` 成功后写缓存，失败保留旧缓存）、`clearCloudCache`（`sync_type`/`cloud_direct` 变更时由设置页调用）
   - 差集与合并：`cloudMissing`（`isSafeRemoteFname` + 64 位小写 `isSafeSha` 校验、跳过已本地文件名，携带条目 `tags`、`cloudCollectionPaths` 分组全路径、`favorite` 收藏）、`cloudMeme(CloudEntry)`（云行 id = `-(清单位置+1)` 负数，保证 adapter tag 与整理模式 id>0 过滤互不冲突）、`mergeCloudOrder`（不在清单的本地行按原序排最前，其余本地行与云行按清单序 `manifestOrder` 穿插，云行补到尾部）
-  - 预取与补传：`prefetchCloudThumbs`（差集下载 `thumbnails/{sha}.webp`，单张失败整体重试一遍）、`autoPushThumbs`（三重门控 `cloud_direct` + `cloud_thumb_auto_push` + `sync_type`；远端 `thumbnails/` listFiles 差集，缺失项用 `Thumbnailer.cloudThumbWebpBytes` 生成 150px WebP q85 上传，list 结果为空回退 `fileExists` 单查）
+  - 预取与补传：`prefetchCloudThumbs`（差集下载 `thumbnails/{sha}.webp`，单张失败整体重试一遍）、`autoPushThumbs`（三重门控 `cloud_direct` + `cloud_thumb_auto_push` + `sync_type`；远端 `thumbnails/` listFiles 差集，缺失项用 `Thumbnailer.thumbBytes` 复用本地 150px WebP（缺失才现场生成）上传，list 结果为空回退 `fileExists` 单查）
   - 点击下载：`downloadCloudMeme(ctx, row)` 状态对齐桌面端 `download_meme`（`disabled`/`no_sync`/`not_found`/`busy` 防重入/`download_failed`/`sha_mismatch`/`too_large`/`invalid_image`/`ok`）：流式 SHA-256 比对 → `MemeImporter.MAX_BYTES`/`MAX_PX` 上限 → 按**清单文件名**去重入库（哈希命中复用已有本地行）→ `cloudBackfill` 后补标签（`mergeMemeTags` 并集）/ 分组链（逐段 `createCollection` 复用）/ 收藏（`addFavorite` INSERT OR IGNORE），返回 `CloudDownloadResult` 供主界面刷新 + 自动分享
 
 ### 设置页同步接线（SettingsActivity.kt）
