@@ -279,7 +279,7 @@ class SettingsActivity : AppCompatActivity() {
             ConfigStore.reset(this)
             ConfigStore.reload(this)
             loadConfig()
-            Thread { StoragePaths.applyGalleryVisibility(applicationContext) }.start()
+            applyGalleryVisibilityAsync()
             toast(getString(R.string.config_reset))
         }
         findViewById<TextView>(R.id.btn_test_connection).setOnClickListener { testConnection() }
@@ -403,8 +403,17 @@ class SettingsActivity : AppCompatActivity() {
     private fun applyStorageTree(uri: Uri) {
         StoragePaths.setDataTree(this, uri)
         ConfigStore.invalidate()
-        Thread { StoragePaths.applyGalleryVisibility(this) }.start()
+        applyGalleryVisibilityAsync()
         updateGallerySwitch()
+    }
+
+    /** 后台同步 .nomedia；失败时提示开关未真正生效 */
+    private fun applyGalleryVisibilityAsync(forceRescan: Boolean = false) {
+        Thread {
+            if (!StoragePaths.applyGalleryVisibility(applicationContext, forceRescan)) {
+                runOnUiThread { toast(getString(R.string.hide_gallery_apply_failed)) }
+            }
+        }.start()
     }
 
     // ─── 局域网互联 ───
@@ -814,9 +823,9 @@ class SettingsActivity : AppCompatActivity() {
                 } finally {
                     tmp.delete()
                 }
-                // 恢复会替换 config.json，先重载再按新配置维护 .nomedia
+                // 恢复会替换 config.json，先重载再按新配置维护 .nomedia；被索引过的图片需强制重扫
                 ConfigStore.reload(this)
-                StoragePaths.applyGalleryVisibility(this)
+                val galleryOk = StoragePaths.applyGalleryVisibility(this, forceRescan = true)
                 runOnUiThread {
                     btn.isEnabled = true
                     btn.text = getString(R.string.btn_restore)
@@ -824,6 +833,7 @@ class SettingsActivity : AppCompatActivity() {
                     setupStorage()
                     setResult(RESULT_OK)
                     toast(getString(R.string.restore_done))
+                    if (!galleryOk) toast(getString(R.string.hide_gallery_apply_failed))
                 }
             } catch (e: Exception) {
                 runOnUiThread {
@@ -1175,7 +1185,7 @@ class SettingsActivity : AppCompatActivity() {
             CloudSync.clearCloudCache(this)
         }
         if (oldHideGallery != newHideGallery) {
-            Thread { StoragePaths.applyGalleryVisibility(applicationContext) }.start()
+            applyGalleryVisibilityAsync()
         }
         android.util.Log.d(TAG, "saveConfig done")
         toast(getString(R.string.config_saved))

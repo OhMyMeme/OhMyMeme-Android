@@ -40,7 +40,7 @@ app/src/main/
     MemeGridAdapter.kt  # 表情网格，异步缩略图加载，按 meme.id 打 tag 防错位；整理模式勾选态
     Meme.kt             # 数据模型（对应 memes 表，含 stego/fromStego 字段）
     MemeDb.kt           # SQLite 封装（7 表 + 索引 + 列迁移）
-    ConfigStore.kt      # JSON 配置（DEFAULTS 与桌面端 config.py 一致）
+    ConfigStore.kt      # JSON 配置（桌面端 config.py 字段 + 安卓专有 hide_from_gallery）
     CryptoUtil.kt       # Android Keystore AES-GCM 加解密
     StoragePaths.kt     # 路径解析（base/data/cache/thumbnails/db/config + SAF 树持久化 + 相册隐藏标记 applyGalleryVisibility）
     StorFile.kt         # 统一文件句柄：SAF content URI / 真实路径 双模式读写 cache/thumbnails
@@ -96,7 +96,7 @@ Android/data/com.ohmymeme.app/
 - 单例：`MemeDb.get(context)`，用 `applicationContext` 防泄漏
 
 ### 配置（ConfigStore.kt）
-- `DEFAULTS` 逐字段照搬桌面端 `config.py`（含 `s3_path`、`webdav_timeout`、`record_recent_use=true`、`s3_addressing_style="virtual"`、`s3_signature_version="s3"`、`copy_avoid_webp=false`、`copy_resize_mode=4`、`manifest_include_tags=true`、`manifest_include_favorites=true`、`manifest_include_collections=true`、`cloud_direct=true`、`cloud_thumb_auto_push=true`、`webdav_allow_insecure=false`、`hide_from_gallery=true`（安卓专有）等）
+- `DEFAULTS` 逐字段照搬桌面端 `config.py`，另含安卓专有 `hide_from_gallery=true`（相册隐藏，桌面端无此键，同步到电脑端时被忽略）；字段含 `s3_path`、`webdav_timeout`、`record_recent_use`、`s3_addressing_style="virtual"`、`s3_signature_version="s3"`、`copy_avoid_webp=false`、`copy_resize_mode=4`、`manifest_include_*`、`cloud_direct`、`cloud_thumb_auto_push`、`webdav_allow_insecure=false` 等
 - `SECRET_KEYS` 6 个密钥字段（s3_access_key/s3_secret_key/r2_access_key_id/r2_secret_access_key/ftp_password/webdav_password）写入前加密、读取后解密
 - `load()` 在读取时对密钥字段先解密；`save()` 加密副本后写盘；损坏文件回退默认值；**首次运行文件不存在时自动落盘默认配置**
 - 与桌面端差异：桌面端 Fernet，安卓端用 Android Keystore（硬件背书），格式不互通但字段名一致
@@ -128,7 +128,7 @@ Android/data/com.ohmymeme.app/
 - 遍历 cache 目录：跳过非图片扩展名、`thumbnails` 路径、与同名 `.webp` 共存的 `.gif`
 - **双重去重**：`getByFilename` 跳过已注册 → SHA-256 → `getByHash` 跳过重复内容
 - 与桌面端 `scan_cache` 逻辑一致
-- **`.nomedia` 标记**（`StoragePaths.applyGalleryVisibility`）：启动（MainActivity executor）、设置页修改存储位置（`applyStorageTree`）、恢复备份（重载配置后）、向导选目录后调用；`configRoot`/`dataDir` 真实目录始终写入；自定义 SAF 目录按 `hide_from_gallery`（设置页「在系统相册中隐藏表情缓存」，默认开，默认位置下开关禁用）在 `cache`/`thumbnails` 创建或删除 `.nomedia`，关闭时顺带清理旧版遗留的树根标记，标记有变更才 `MediaScannerConnection` 重扫这两个目录；云端 push/pull/清单、LAN push、缩略图补传以 DB 驱动，`.nomedia` 不在库中故**不会上传云端**；pull 的 `remove_local`/`deleteAllLocal` 按库文件名删除，不触碰 `.nomedia`
+- **`.nomedia` 标记**（`StoragePaths.applyGalleryVisibility`）：启动（MainActivity executor）、改存储位置（`applyStorageTree`）、恢复备份（重载配置后，`forceRescan=true`）、向导选目录、重置配置后调用；`configRoot`/`dataDir` 真实目录始终写入；自定义 SAF 目录按 `hide_from_gallery`（设置页「在系统相册中隐藏表情缓存」，默认开，默认位置下开关禁用）在**树根**与 `cache`/`thumbnails` 创建或删除 `.nomedia`（树根隐藏整棵目录，子目录兜底媒体库忽略顶级目录 `.nomedia` 的情况）；`synchronized` 串行化，标记变化才重扫：隐藏时按目录重扫更新子树，恢复可见时按图片文件重编入（分块 200）；返回标记操作是否全部成功，设置页失败时 Toast `hide_gallery_apply_failed`；`resolveTreeUriPath` 只接受 `com.android.externalstorage.documents`，canonical 校验在卷内并支持卷 UUID→`StorageVolume.directory`（API 30+），防伪造文档 ID 越界；`.nomedia` 不入库、不进备份，云端 push/pull、LAN push、缩略图补传以 DB 驱动故不会上传，`remove_local`/`deleteAllLocal` 亦不触碰
 
 ### 缩略图（Thumbnailer.kt）
 - 命名 `{meme_id}_{size}.png`，存在即复用（与桌面端一致）
