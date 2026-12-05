@@ -1901,16 +1901,18 @@ object CloudSync {
         }
         if (removeLocal) {
             var removed = 0
+            val removedRows = mutableListOf<Meme>()
             for (fname in local.keys) {
                 if (fname in remote) continue
                 val row = db.getByFilename(fname)
                 if (row != null) {
-                    Thumbnailer.deleteThumbs(ctx, row)
+                    removedRows.add(row)
                     db.deleteMeme(row.id)
                 }
                 val f = cacheDir.child(fname)
                 if (f.exists && f.delete()) removed++
             }
+            Thumbnailer.deleteThumbs(ctx, removedRows)
             applyRemoteOrder(ctx, data)
             applyRemoteTags(ctx, data)
             applyRemoteFavorites(ctx, data)
@@ -2067,8 +2069,8 @@ object CloudSync {
         for (m in memes) {
             val f = cache.child(m.filename)
             if (f.exists && f.delete()) count++
-            Thumbnailer.deleteThumbs(ctx, m)
         }
+        Thumbnailer.deleteThumbs(ctx, memes)
         db.deleteAll()
         return count
     }
