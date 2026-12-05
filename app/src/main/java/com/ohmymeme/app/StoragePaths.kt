@@ -9,6 +9,7 @@ import android.os.Environment
 import android.os.storage.StorageManager
 import android.provider.DocumentsContract
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 object StoragePaths {
 
@@ -21,6 +22,22 @@ object StoragePaths {
     private const val EXTERNAL_STORAGE_AUTHORITY = "com.android.externalstorage.documents"
     private val IMAGE_EXTENSIONS = setOf("bmp", "gif", "heic", "heif", "jpeg", "jpg", "png", "webp")
     private val galleryLock = Any()
+
+    @Volatile
+    private var dataDirLoaded = false
+    @Volatile
+    private var dataDirCache: File? = null
+    @Volatile
+    private var treeLoaded = false
+    @Volatile
+    private var treeCache: Uri? = null
+    private val dirCache = ConcurrentHashMap<String, StorFile>()
+
+    private fun invalidateDirCache() {
+        dirCache.clear()
+        Thumbnailer.clearCaches()
+        ThumbLoader.clear()
+    }
 
     fun isFirstRun(context: Context): Boolean {
         return !context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -44,31 +61,52 @@ object StoragePaths {
      * SAF 模式下 cache/thumbnails 经 [dataRoot] 走 content URI，DB 仍在本目录。
      */
     fun dataDir(context: Context): File {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val saved = prefs.getString(KEY_DATA_DIR, null)
-        if (saved != null && saved.isNotEmpty()) {
-            val dir = File(saved)
-            if (isUsableDataDir(dir)) return dir
-            android.util.Log.w(TAG, "saved dataDir not usable, resetting to default: $saved")
-            prefs.edit().remove(KEY_DATA_DIR).apply()
+        val cached = dataDirCache
+        if (dataDirLoaded && cached != null && cached.isDirectory) return cached
+        synchronized(this) {
+            val ready = dataDirCache
+            if (dataDirLoaded && ready != null && ready.isDirectory) return ready
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val saved = prefs.getString(KEY_DATA_DIR, null)
+            var result: File? = null
+            if (saved != null && saved.isNotEmpty()) {
+                val dir = File(saved)
+                if (isUsableDataDir(dir)) {
+                    result = dir
+                } else {
+                    android.util.Log.w(TAG, "saved dataDir not usable, resetting to default: $saved")
+                    prefs.edit().remove(KEY_DATA_DIR).apply()
+                }
+            }
+            val def = result ?: (context.getExternalFilesDir(null) ?: context.filesDir)
+            def.mkdirs()
+            dataDirCache = def
+            dataDirLoaded = true
+            return def
         }
-        val def = context.getExternalFilesDir(null) ?: context.filesDir
-        def.mkdirs()
-        return def
     }
 
     fun setDataDir(context: Context, dir: File) {
         dir.mkdirs()
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().putString(KEY_DATA_DIR, dir.absolutePath).apply()
+        dataDirCache = dir
+        dataDirLoaded = true
+        invalidateDirCache()
         android.util.Log.d(TAG, "setDataDir ${dir.absolutePath}")
     }
 
     /** 用户选择的 SAF 树 URI（content://.../tree/...），cache/thumbnails 的存放位置 */
     fun dataTreeUri(context: Context): Uri? {
-        val s = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(KEY_DATA_TREE, null)
-        return if (s != null && s.isNotEmpty()) Uri.parse(s) else null
+        if (treeLoaded) return treeCache
+        synchronized(this) {
+            if (treeLoaded) return treeCache
+            val s = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString(KEY_DATA_TREE, null)
+            treeCache = if (s != null && s.isNotEmpty()) Uri.parse(s) else null
+            treeLoaded = true
+            return treeCache
+        }
     }
 
     fun useSaf(context: Context): Boolean = dataTreeUri(context) != null
@@ -76,6 +114,10 @@ object StoragePaths {
     fun setDataTree(context: Context, uri: Uri) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().putString(KEY_DATA_TREE, uri.toString()).apply()
+        treeCache = uri
+        treeLoaded = true
+        dirCache.clear()
+        invalidateDirCache()
         android.util.Log.d(TAG, "setDataTree $uri")
     }
 
@@ -92,6 +134,11 @@ object StoragePaths {
             }
         }
         prefs.edit().remove(KEY_DATA_DIR).remove(KEY_DATA_TREE).apply()
+        dataDirCache = null
+        dataDirLoaded = false
+        treeCache = null
+        treeLoaded = false
+        invalidateDirCache()
     }
 
     /**
@@ -173,14 +220,29 @@ object StoragePaths {
     }
 
     /** 数据根：SAF 模式下为用户选择的树；否则为真实路径 localdata 目录 */
-    fun dataRoot(context: Context): StorFile {
-        val tree = dataTreeUri(context)
-        return if (tree != null) StorFile.safRoot(context, tree) else StorFile.real(context, dataDir(context))
+    fun dataRoot(context: Context): StorFile =
+        dirCache["root"] ?: synchronized(this) {
+            dirCache["root"] ?: run {
+                val tree = dataTreeUri(context)
+                val root = if (tree != null) {
+                    StorFile.safRoot(context, tree)
+                } else {
+                    StorFile.real(context, dataDir(context))
+                }
+                dirCache["root"] = root
+                root
+            }
+        }
+
+    fun cacheDir(context: Context): StorFile = dirCache["cache"] ?: synchronized(this) {
+        dirCache["cache"] ?: dataRoot(context).childOrCreateDir("cache").also { dirCache["cache"] = it }
     }
 
-    fun cacheDir(context: Context): StorFile = dataRoot(context).childOrCreateDir("cache")
-
-    fun thumbnailDir(context: Context): StorFile = dataRoot(context).childOrCreateDir("thumbnails")
+    fun thumbnailDir(context: Context): StorFile = dirCache["thumbnails"] ?: synchronized(this) {
+        dirCache["thumbnails"] ?: dataRoot(context).childOrCreateDir("thumbnails").also {
+            dirCache["thumbnails"] = it
+        }
+    }
 
     fun dbPath(context: Context): File {
         return File(dataDir(context), "memes.db")
