@@ -1120,7 +1120,28 @@ class SettingsActivity : AppCompatActivity() {
         doSaveConfig()
     }
 
+    /** 关闭相册隐藏会连带移除目录树根的标记，先向用户确认解除整棵目录的隐藏 */
     private fun doSaveConfig() {
+        val oldHide = ConfigStore.getBoolean(this, "hide_from_gallery", true)
+        val newHide = findViewById<SwitchMaterial>(R.id.sw_hide_gallery).isChecked
+        if (oldHide && !newHide) {
+            android.app.AlertDialog.Builder(this)
+                .setTitle(getString(R.string.hide_gallery_disable_title))
+                .setMessage(getString(R.string.hide_gallery_disable_message))
+                .setPositiveButton(getString(R.string.ok)) { _, _ -> writeConfig() }
+                .setNegativeButton(getString(R.string.cancel)) { _, _ ->
+                    findViewById<SwitchMaterial>(R.id.sw_hide_gallery).isChecked = true
+                }
+                .setOnCancelListener {
+                    findViewById<SwitchMaterial>(R.id.sw_hide_gallery).isChecked = true
+                }
+                .show()
+            return
+        }
+        writeConfig()
+    }
+
+    private fun writeConfig() {
         val oldType = ConfigStore.get(this).optString("sync_type", "")
         val oldCloudDirect = ConfigStore.get(this).optBoolean("cloud_direct", true)
         val oldHideGallery = ConfigStore.getBoolean(this, "hide_from_gallery", true)

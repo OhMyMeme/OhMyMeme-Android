@@ -128,7 +128,7 @@ Android/data/com.ohmymeme.app/
 - 遍历 cache 目录：跳过非图片扩展名、`thumbnails` 路径、与同名 `.webp` 共存的 `.gif`
 - **双重去重**：`getByFilename` 跳过已注册 → SHA-256 → `getByHash` 跳过重复内容
 - 与桌面端 `scan_cache` 逻辑一致
-- **`.nomedia` 标记**（`StoragePaths.applyGalleryVisibility`）：启动（MainActivity executor）、改存储位置（`applyStorageTree`）、恢复备份（重载配置后，`forceRescan=true`）、向导选目录、重置配置后调用；`configRoot`/`dataDir` 真实目录始终写入；自定义 SAF 目录按 `hide_from_gallery`（设置页「在系统相册中隐藏表情缓存」，默认开，默认位置下开关禁用）在**树根**与 `cache`/`thumbnails` 创建或删除 `.nomedia`（树根隐藏整棵目录，子目录兜底媒体库忽略顶级目录 `.nomedia` 的情况）；`synchronized` 串行化，标记变化才重扫：隐藏时按目录重扫更新子树，恢复可见时按图片文件重编入（分块 200）；返回标记操作是否全部成功，设置页失败时 Toast `hide_gallery_apply_failed`；`resolveTreeUriPath` 只接受 `com.android.externalstorage.documents`，canonical 校验在卷内并支持卷 UUID→`StorageVolume.directory`（API 30+），防伪造文档 ID 越界；`.nomedia` 不入库、不进备份，云端 push/pull、LAN push、缩略图补传以 DB 驱动故不会上传，`remove_local`/`deleteAllLocal` 亦不触碰
+- **`.nomedia` 标记**（`StoragePaths.applyGalleryVisibility`）：启动（MainActivity executor）、改存储位置（`applyStorageTree`）、恢复备份（重载配置后，`forceRescan=true`）、向导选目录、重置配置后调用；`configRoot`/`dataDir` 真实目录始终写入；自定义 SAF 目录按 `hide_from_gallery`（设置页「在系统相册中隐藏表情缓存」，默认开，默认位置下开关禁用）在**树根**与 `cache`/`thumbnails` 创建或删除 `.nomedia`（树根隐藏整棵目录，子目录兜底顶级目录被忽略的情况），关闭前弹确认；`synchronized` 串行化，标记变化才重扫：隐藏时按目录重扫更新子树，恢复可见时按图片文件重编入；返回标记操作是否全部成功，设置页失败时 Toast `hide_gallery_apply_failed`；`resolveTreeUriPath` 只接受 `com.android.externalstorage.documents`，canonical 校验在卷内并支持卷 UUID→`StorageVolume.directory`（API 30+），防伪造文档 ID 越界；`.nomedia` 不入库、不进备份，云端 push/pull、LAN push、缩略图补传以 DB 驱动故不会上传，`remove_local`/`deleteAllLocal` 亦不触碰
 
 ### 缩略图（Thumbnailer.kt）
 - 命名 `{meme_id}_{size}.png`，存在即复用（与桌面端一致）
