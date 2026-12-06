@@ -165,7 +165,11 @@ object Thumbnailer {
         var removed = 0
         try {
             StoragePaths.thumbnailDir(context).listFiles().forEach { f ->
-                if (!f.isDirectory && f.delete()) removed++
+                if (f.isDirectory) return@forEach
+                // 与生成端共用键锁：等待在途写入结束后再删除，避免旧质量文件落盘
+                synchronized(lockFor(f.name.substringBeforeLast('.'))) {
+                    if (f.delete()) removed++
+                }
             }
         } catch (e: Exception) {
             android.util.Log.w(TAG, "reset thumbs failed: $e")

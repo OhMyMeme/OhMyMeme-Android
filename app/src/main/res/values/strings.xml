@@ -291,7 +291,7 @@
 %1$s
 迁移到
 %2$s
-迁移期间请勿退出应用。是否继续？</string>
+目标位置的同名数据会被覆盖，迁移期间请勿退出应用。是否继续？</string>
     <string name="storage_migrate_running">正在迁移存储位置，请勿退出应用…</string>
     <string name="storage_migrate_done">存储位置已迁移</string>
     <string name="storage_migrate_failed">迁移失败：%1$s</string>
