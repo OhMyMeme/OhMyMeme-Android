@@ -1,5 +1,6 @@
 package com.ohmymeme.app
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.media.MediaScannerConnection
@@ -91,16 +92,30 @@ object StoragePaths {
         }
     }
 
-    fun setDataDir(context: Context, dir: File) {
+    /** 同步落盘（commit）后再更新缓存，供迁移在删除源数据前确认新路径已持久化 */
+    @SuppressLint("ApplySharedPref", "UseKtx")
+    fun setDataDir(context: Context, dir: File): Boolean {
         dir.mkdirs()
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putString(KEY_DATA_DIR, dir.absolutePath).apply()
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val previous = prefs.getString(KEY_DATA_DIR, null)
+        val saved = prefs.edit().putString(KEY_DATA_DIR, dir.absolutePath).commit()
+        if (!saved) {
+            // commit 失败时内存值已变为目标路径，写回旧值保持与 dataDirCache 一致
+            if (previous == null) {
+                prefs.edit().remove(KEY_DATA_DIR).commit()
+            } else {
+                prefs.edit().putString(KEY_DATA_DIR, previous).commit()
+            }
+            android.util.Log.w(TAG, "setDataDir commit failed: ${dir.absolutePath}")
+            return false
+        }
         synchronized(this) {
             dataDirCache = dir
             dataDirLoaded = true
             invalidateDirCache()
         }
         android.util.Log.d(TAG, "setDataDir ${dir.absolutePath}")
+        return true
     }
 
     /** 用户选择的 SAF 树 URI（content://.../tree/...），cache/thumbnails 的存放位置 */
@@ -277,6 +292,28 @@ object StoragePaths {
 
     fun dbPath(context: Context): File {
         return File(dataDir(context), "memes.db")
+    }
+
+    /** 应用默认外部目录（Android/data/com.ohmymeme.app/files） */
+    fun defaultExternalDir(context: Context): File =
+        context.getExternalFilesDir(null) ?: context.filesDir
+
+    /** 应用内部目录（/data/data/com.ohmymeme.app/files） */
+    fun internalDir(context: Context): File = context.filesDir
+
+    fun isInternalDataDir(context: Context): Boolean =
+        !useSaf(context) && samePath(dataDir(context), internalDir(context))
+
+    fun isExternalDataDir(context: Context): Boolean =
+        !useSaf(context) && samePath(dataDir(context), defaultExternalDir(context))
+
+    /** 自定义 SAF 目录下不支持内外存储互转（需先切回默认位置） */
+    fun canMigrateInternalExternal(context: Context): Boolean = !useSaf(context)
+
+    private fun samePath(a: File, b: File): Boolean = try {
+        a.canonicalFile == b.canonicalFile
+    } catch (e: Exception) {
+        a.absolutePath == b.absolutePath
     }
 
     /** 设置页展示：SAF 树解析为真实路径（仅展示），解析失败显示 URI */

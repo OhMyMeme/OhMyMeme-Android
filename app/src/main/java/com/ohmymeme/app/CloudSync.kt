@@ -1659,16 +1659,21 @@ object CloudSync {
     }
 
     fun push(ctx: Context, progress: SyncProgress? = null): SyncResult {
-        val p = progress ?: SyncProgress()
-        currentProgress = p
-        currentDirection = "upload"
-        return try {
-            pushImpl(ctx, p)
-        } finally {
-            if (currentProgress === p) {
-                currentProgress = null
-                currentDirection = ""
+        if (!StorageMigrator.beginSync()) throw SyncError("存储迁移进行中，请稍后再同步")
+        try {
+            val p = progress ?: SyncProgress()
+            currentProgress = p
+            currentDirection = "upload"
+            return try {
+                pushImpl(ctx, p)
+            } finally {
+                if (currentProgress === p) {
+                    currentProgress = null
+                    currentDirection = ""
+                }
             }
+        } finally {
+            StorageMigrator.endSync()
         }
     }
 
@@ -1824,16 +1829,21 @@ object CloudSync {
     }
 
     fun pull(ctx: Context, progress: SyncProgress? = null): SyncResult {
-        val p = progress ?: SyncProgress()
-        currentProgress = p
-        currentDirection = "download"
-        return try {
-            pullImpl(ctx, p)
-        } finally {
-            if (currentProgress === p) {
-                currentProgress = null
-                currentDirection = ""
+        if (!StorageMigrator.beginSync()) throw SyncError("存储迁移进行中，请稍后再同步")
+        try {
+            val p = progress ?: SyncProgress()
+            currentProgress = p
+            currentDirection = "download"
+            return try {
+                pullImpl(ctx, p)
+            } finally {
+                if (currentProgress === p) {
+                    currentProgress = null
+                    currentDirection = ""
+                }
             }
+        } finally {
+            StorageMigrator.endSync()
         }
     }
 

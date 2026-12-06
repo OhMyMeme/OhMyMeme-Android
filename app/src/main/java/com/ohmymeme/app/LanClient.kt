@@ -139,6 +139,15 @@ object LanClient {
      * `progress` 可选；每个 pull_file 请求附带 `meta` 总量（电脑端进度条数据源）。
      */
     fun pull(context: Context, conn: LanConnection, progress: CloudSync.SyncProgress? = null): LanResult {
+        if (!StorageMigrator.beginSync()) throw LanError("存储迁移进行中，请稍后再同步")
+        try {
+            return pullInternal(context, conn, progress)
+        } finally {
+            StorageMigrator.endSync()
+        }
+    }
+
+    private fun pullInternal(context: Context, conn: LanConnection, progress: CloudSync.SyncProgress? = null): LanResult {
         val db = MemeDb.get(context)
         val manifest = conn.pullManifest()
         val remoteArr = manifest.optJSONArray("memes") ?: JSONArray()
@@ -227,6 +236,15 @@ object LanClient {
      * 阻塞，勿在主线程调用。`progress` 可选；每个 push_file 请求附带 `meta` 总量。
      */
     fun push(context: Context, conn: LanConnection, progress: CloudSync.SyncProgress? = null): LanResult {
+        if (!StorageMigrator.beginSync()) throw LanError("存储迁移进行中，请稍后再同步")
+        try {
+            return pushInternal(context, conn, progress)
+        } finally {
+            StorageMigrator.endSync()
+        }
+    }
+
+    private fun pushInternal(context: Context, conn: LanConnection, progress: CloudSync.SyncProgress? = null): LanResult {
         val db = MemeDb.get(context)
         val remote = conn.pullManifest()
         val remoteNames = HashMap<String, Boolean>()

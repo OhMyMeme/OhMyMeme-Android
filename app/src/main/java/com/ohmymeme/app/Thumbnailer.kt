@@ -14,6 +14,9 @@ object Thumbnailer {
 
     private const val TAG = "OhMyMeme/Thumbnailer"
     const val DEFAULT_SIZE = 150
+    const val DEFAULT_QUALITY = 85
+    const val MIN_QUALITY = 40
+    const val MAX_QUALITY = 100
 
     private val SHA256 = Regex("^[0-9a-f]{64}$")
     private val LEGACY_THUMB = Regex("^\\d+_\\d+\\.png$")
@@ -37,6 +40,7 @@ object Thumbnailer {
     /** 删除发生时递增，正在生成的任务据此放弃落盘，避免删除后又被写回 */
     @Volatile
     private var deleteEpoch = 0L
+    private val commitLock = Any()
 
     /** 缩略图键：有内容哈希用哈希（与桌面端/云端一致），否则退回稳定 id */
     fun thumbKey(meme: Meme): String {
@@ -48,6 +52,11 @@ object Thumbnailer {
 
     fun isLegacyThumbName(name: String): Boolean = LEGACY_THUMB.matches(name)
 
+    fun clampQuality(value: Int): Int = value.coerceIn(MIN_QUALITY, MAX_QUALITY)
+
+    private fun qualityOf(context: Context): Int =
+        clampQuality(ConfigStore.getInt(context, "thumbnail_quality", DEFAULT_QUALITY))
+
     fun getThumbBitmap(context: Context, meme: Meme, size: Int = DEFAULT_SIZE): Bitmap? {
         val dir = StoragePaths.thumbnailDir(context)
         val name = thumbFileName(meme)
@@ -57,12 +66,16 @@ object Thumbnailer {
             val epoch = deleteEpoch
             val source = findMemeFile(context, meme.filename) ?: return null
             val bitmap = decodeFit(source, size) ?: return null
-            val bytes = encodeWebp(bitmap)
-            if (bytes != null && epoch == deleteEpoch) {
-                try {
-                    dir.createFile(name, "image/webp").writeBytesAtomic(bytes)
-                } catch (e: Exception) {
-                    android.util.Log.w(TAG, "write thumb failed for ${meme.filename}: $e")
+            val bytes = encodeWebp(bitmap, qualityOf(context))
+            if (bytes != null) {
+                synchronized(commitLock) {
+                    if (epoch == deleteEpoch) {
+                        try {
+                            dir.createFile(name, "image/webp").writeBytesAtomic(bytes)
+                        } catch (e: Exception) {
+                            android.util.Log.w(TAG, "write thumb failed for ${meme.filename}: $e")
+                        }
+                    }
                 }
             }
             android.util.Log.d(TAG, "generated thumb for ${meme.filename}")
@@ -95,7 +108,7 @@ object Thumbnailer {
                 }
             }
             val bitmap = getThumbBitmap(context, meme) ?: return null
-            val bytes = encodeWebp(bitmap)
+            val bytes = encodeWebp(bitmap, qualityOf(context))
             bitmap.recycle()
             return bytes
         }
@@ -114,7 +127,7 @@ object Thumbnailer {
         keepHashes: Set<String> = emptySet()
     ): Int {
         if (memes.isEmpty()) return 0
-        deleteEpoch++
+        synchronized(commitLock) { deleteEpoch++ }
         val dir = StoragePaths.thumbnailDir(context)
         val ids = memes.mapTo(HashSet()) { it.id }
         val names = memes.mapTo(HashSet()) { thumbFileName(it) }
@@ -146,6 +159,42 @@ object Thumbnailer {
             android.util.Log.w(TAG, "delete thumbs failed: $e")
         }
         return removed
+    }
+
+    data class ResetResult(val removed: Int, val failed: Int)
+
+    /**
+     * 按新质量重建：删除全部缩略图与缓存（含云端预取的本地副本），
+     * 保留 `.nomedia` 标记；由调用方随后触发预热或云端预取。
+     */
+    fun resetAll(context: Context): ResetResult {
+        synchronized(commitLock) { deleteEpoch++ }
+        var removed = 0
+        var failed = 0
+        try {
+            StoragePaths.thumbnailDir(context).listFiles().forEach { f ->
+                if (f.isDirectory) return@forEach
+                if (f.name == ".nomedia") return@forEach
+                // K.webp.tmp 与 K.webp 都映射到生成端键 K
+                val key = f.name.removeSuffix(".tmp").substringBeforeLast('.')
+                // 与生成端共用键锁：等待在途写入结束后再删除，避免旧质量文件落盘
+                synchronized(lockFor(key)) {
+                    when {
+                        !f.exists -> Unit
+                        f.delete() -> removed++
+                        else -> failed++
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "reset thumbs failed: $e")
+            failed++
+        }
+        clearCaches()
+        if (failed > 0) {
+            android.util.Log.w(TAG, "reset thumbs incomplete: removed=$removed failed=$failed")
+        }
+        return ResetResult(removed, failed)
     }
 
     /** 启动迁移：清除旧命名 PNG 与中断残留的临时文件，幂等 */
@@ -248,7 +297,7 @@ object Thumbnailer {
         }
     }
 
-    private fun encodeWebp(bitmap: Bitmap): ByteArray? {
+    private fun encodeWebp(bitmap: Bitmap, quality: Int): ByteArray? {
         return try {
             val out = ByteArrayOutputStream()
             @Suppress("DEPRECATION")
@@ -257,7 +306,7 @@ object Thumbnailer {
             } else {
                 Bitmap.CompressFormat.WEBP
             }
-            if (!bitmap.compress(format, 85, out)) return null
+            if (!bitmap.compress(format, quality, out)) return null
             out.toByteArray()
         } catch (e: Exception) {
             android.util.Log.w(TAG, "encode webp failed: $e")
