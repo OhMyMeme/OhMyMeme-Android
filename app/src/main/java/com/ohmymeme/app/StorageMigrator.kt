@@ -7,16 +7,57 @@ import java.io.File
 
 /**
  * 应用默认外部目录与内部目录互转：迁移数据库、清单与 cache/thumbnails 原图/缩略图。
- * 仅在非 SAF 自定义目录模式下可用；迁移失败时回滚到原目录。
+ * 迁移期间通过 [awaitIdle] 阻塞其他线程的数据库打开；目标位置先写入 staging，
+ * 校验行数后替换，失败恢复目标原有数据。
  */
 object StorageMigrator {
 
     private const val TAG = "OhMyMeme/StorageMigrator"
     private const val RESERVE_BYTES = 8L * 1024 * 1024
+    private val FILE_ENTRIES = listOf("memes.db", "memes.db-wal", "memes.db-shm", "cloud-index.json")
+    private val DIR_ENTRIES = listOf("cache", "thumbnails")
+
+    private val gate = java.lang.Object()
+
+    @Volatile
+    private var migrating = false
 
     data class Result(val ok: Boolean, val target: File?, val error: String?)
 
     private data class Entry(val source: File, val relative: String, val size: Long)
+
+    fun isMigrating(): Boolean = migrating
+
+    /** 迁移进行中时阻塞新的数据库打开；迁移线程自身用 get(..., true) 绕过 */
+    internal fun awaitIdle() {
+        if (!migrating) return
+        synchronized(gate) {
+            while (migrating) {
+                try {
+                    gate.wait(1000)
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return
+                }
+            }
+        }
+    }
+
+    private fun begin(): Boolean = synchronized(gate) {
+        if (migrating) {
+            false
+        } else {
+            migrating = true
+            true
+        }
+    }
+
+    private fun end() {
+        synchronized(gate) {
+            migrating = false
+            gate.notifyAll()
+        }
+    }
 
     @SuppressLint("UsableSpace")
     fun migrate(
@@ -42,41 +83,40 @@ object StorageMigrator {
         if (!StoragePaths.isUsableDataDir(dest)) {
             return Result(false, dest, "not writable")
         }
+        if (!begin()) return Result(false, dest, "busy")
 
-        // 先关闭数据库，保证 memes.db 是完整快照；close 后 WAL 可能被删除，因此条目在关闭后再枚举
         var switched = false
-        val expectedCount = try {
-            MemeDb.get(context).count()
-        } catch (e: Exception) {
-            -1
-        }
+        var targetBackedUp = false
+        var promoted = false
+        var staging: File? = null
+        var backup: File? = null
         try {
-            MemeDb.get(context).checkpoint()
-        } catch (e: Exception) {
-            android.util.Log.w(TAG, "checkpoint failed: $e")
-        }
-        try {
+            val expected = MemeDb.get(context, true).totalCount()
+            MemeDb.get(context, true).checkpoint()
             MemeDb.close()
-        } catch (e: Exception) {
-            android.util.Log.w(TAG, "close db failed: $e")
-        }
 
-        val entries = collectEntries(source)
-        val total = entries.sumOf { it.size }
-        val usable = dest.usableSpace
-        if (usable in 1 until (total + RESERVE_BYTES)) {
-            MemeDb.get(context)
-            return Result(false, dest, "no space")
-        }
+            val entries = collectEntries(source)
+            val total = entries.sumOf { it.size }
+            val usable = dest.usableSpace
+            if (total > 0L && usable < total + RESERVE_BYTES) {
+                throw IllegalStateException("not enough space")
+            }
 
-        try {
-            clearTarget(dest)
+            val parent = dest.parentFile ?: throw IllegalStateException("no parent dir")
+            staging = File(parent, ".${dest.name}.migrate-stage")
+            backup = File(parent, ".${dest.name}.migrate-backup")
+            staging.deleteRecursively()
+            backup.deleteRecursively()
+            if (!staging.mkdirs() && !staging.isDirectory) {
+                throw IllegalStateException("mkdir staging failed")
+            }
+
             var copied = 0L
             for (entry in entries) {
-                val out = File(dest, entry.relative)
-                val parent = out.parentFile
-                if (parent != null && !parent.exists() && !parent.mkdirs()) {
-                    throw IllegalStateException("mkdir failed: ${parent.path}")
+                val out = File(staging, entry.relative)
+                val outParent = out.parentFile
+                if (outParent != null && !outParent.exists() && !outParent.mkdirs()) {
+                    throw IllegalStateException("mkdir failed: ${outParent.path}")
                 }
                 entry.source.inputStream().use { inp ->
                     out.outputStream().use { outp -> inp.copyTo(outp, 64 * 1024) }
@@ -85,11 +125,25 @@ object StorageMigrator {
                 onProgress?.invoke(copied, total, entry.relative)
             }
 
-            verifyDatabase(File(dest, "memes.db"))
+            val copiedCount = databaseCount(File(staging, "memes.db"))
+            if (copiedCount != expected) {
+                throw IllegalStateException("copied db row count mismatch")
+            }
 
-            StoragePaths.setDataDir(context, dest)
+            if (!moveEntries(dest, backup)) {
+                throw IllegalStateException("backup target failed")
+            }
+            targetBackedUp = true
+            if (!moveEntries(staging, dest)) {
+                throw IllegalStateException("promote staging failed")
+            }
+            promoted = true
+
+            if (!StoragePaths.setDataDir(context, dest)) {
+                throw IllegalStateException("persist data dir failed")
+            }
             switched = true
-            MemeDb.get(context) // 用新路径重新打开；失败会在 init 内回退默认目录
+            MemeDb.get(context, true)
             val reopened = try {
                 StoragePaths.dataDir(context).canonicalFile
             } catch (e: Exception) {
@@ -98,37 +152,50 @@ object StorageMigrator {
             if (reopened != dest) {
                 throw IllegalStateException("db reopened at unexpected path")
             }
-            if (expectedCount >= 0 && MemeDb.get(context).count() != expectedCount) {
+            if (MemeDb.get(context, true).totalCount() != expected) {
                 throw IllegalStateException("db row count changed after migration")
             }
+
+            backup.deleteRecursively()
+            staging.deleteRecursively()
             deleteSource(source, entries)
             return Result(true, dest, null)
         } catch (e: Exception) {
             android.util.Log.w(TAG, "migrate failed: $e")
             if (switched) {
                 try {
-                    StoragePaths.setDataDir(context, source)
-                } catch (restore: Exception) {
-                    android.util.Log.w(TAG, "restore data dir failed: $restore")
+                    MemeDb.close()
+                } catch (close: Exception) {
+                    android.util.Log.w(TAG, "close failed db failed: $close")
                 }
+                StoragePaths.setDataDir(context, source)
             }
+            if (promoted) {
+                deleteTargetEntries(dest)
+            }
+            if (targetBackedUp) {
+                restoreBackup(backup, dest)
+            }
+            staging?.deleteRecursively()
+            backup?.deleteRecursively()
             try {
-                MemeDb.get(context)
+                MemeDb.get(context, true)
             } catch (reopen: Exception) {
-                android.util.Log.w(TAG, "reopen db failed: $reopen")
+                android.util.Log.w(TAG, "reopen source db failed: $reopen")
             }
-            clearTarget(dest)
             return Result(false, dest, e.message ?: "migration failed")
+        } finally {
+            end()
         }
     }
 
     private fun collectEntries(source: File): List<Entry> {
         val out = mutableListOf<Entry>()
-        for (name in listOf("memes.db", "memes.db-wal", "memes.db-shm", "cloud-index.json")) {
+        for (name in FILE_ENTRIES) {
             val f = File(source, name)
             if (f.isFile) out.add(Entry(f, name, f.length()))
         }
-        for (dirName in listOf("cache", "thumbnails")) {
+        for (dirName in DIR_ENTRIES) {
             val dir = File(source, dirName)
             if (!dir.isDirectory) continue
             dir.walkTopDown().forEach { f ->
@@ -141,12 +208,36 @@ object StorageMigrator {
         return out
     }
 
-    private fun clearTarget(target: File) {
-        for (name in listOf("memes.db", "memes.db-wal", "memes.db-shm", "cloud-index.json")) {
-            File(target, name).delete()
+    /** 同分区内逐项 rename；失败时把已移动项搬回，保证 source/target 至少一方完整 */
+    private fun moveEntries(from: File, to: File): Boolean {
+        if (!to.exists() && !to.mkdirs()) return false
+        val moved = mutableListOf<Pair<File, File>>()
+        for (name in FILE_ENTRIES + DIR_ENTRIES) {
+            val src = File(from, name)
+            if (!src.exists()) continue
+            val dst = File(to, name)
+            if (dst.exists()) dst.deleteRecursively()
+            if (!src.renameTo(dst)) {
+                moved.asReversed().forEach { (s, d) ->
+                    if (d.exists()) d.renameTo(s)
+                }
+                return false
+            }
+            moved.add(src to dst)
         }
-        for (dirName in listOf("cache", "thumbnails")) {
-            File(target, dirName).deleteRecursively()
+        return true
+    }
+
+    private fun deleteTargetEntries(target: File) {
+        for (name in FILE_ENTRIES + DIR_ENTRIES) {
+            File(target, name).deleteRecursively()
+        }
+    }
+
+    private fun restoreBackup(backup: File?, target: File) {
+        if (backup == null || !backup.exists()) return
+        if (!moveEntries(backup, target)) {
+            android.util.Log.w(TAG, "restore target backup failed")
         }
     }
 
@@ -158,20 +249,22 @@ object StorageMigrator {
                 // ignore
             }
         }
-        for (dirName in listOf("cache", "thumbnails")) {
+        for (dirName in DIR_ENTRIES) {
             File(source, dirName).deleteRecursively()
         }
         File(source, ".nomedia").delete()
     }
 
-    private fun verifyDatabase(dbFile: File) {
+    private fun databaseCount(dbFile: File): Int {
         if (!dbFile.isFile || dbFile.length() <= 0L) {
             throw IllegalStateException("db missing")
         }
         SQLiteDatabase.openDatabase(
             dbFile.absolutePath, null, SQLiteDatabase.OPEN_READONLY
         ).use { db ->
-            db.rawQuery("SELECT count(*) FROM memes", null).use { it.moveToFirst() }
+            db.rawQuery("SELECT COUNT(*) FROM memes", null).use {
+                return if (it.moveToFirst()) it.getInt(0) else 0
+            }
         }
     }
 }

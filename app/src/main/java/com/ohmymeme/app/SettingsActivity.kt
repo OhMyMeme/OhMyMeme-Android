@@ -331,6 +331,9 @@ class SettingsActivity : AppCompatActivity() {
         handleLanQr(contents)
     }
 
+    @Volatile
+    private var migrationBusy = false
+
     private fun setupStorage() {
         refreshStorageUi()
         findViewById<TextView>(R.id.btn_change_storage).setOnClickListener {
@@ -348,7 +351,7 @@ class SettingsActivity : AppCompatActivity() {
             getString(R.string.storage_current, StoragePaths.describeDataLocation(this))
         val migrate = findViewById<TextView>(R.id.btn_migrate_storage)
         val internal = StoragePaths.isInternalDataDir(this)
-        val allowed = StoragePaths.canMigrateInternalExternal(this)
+        val allowed = StoragePaths.canMigrateInternalExternal(this) && !migrationBusy
         migrate.isEnabled = allowed
         migrate.alpha = if (allowed) 1f else 0.45f
         migrate.text = getString(
@@ -360,6 +363,14 @@ class SettingsActivity : AppCompatActivity() {
     private fun confirmMigrateStorage() {
         if (!StoragePaths.canMigrateInternalExternal(this)) {
             toast(getString(R.string.storage_migrate_unsupported))
+            return
+        }
+        if (migrationBusy || StorageMigrator.isMigrating()) {
+            toast(getString(R.string.storage_migrate_busy))
+            return
+        }
+        if (CloudSync.transferState().active) {
+            toast(getString(R.string.storage_migrate_sync_active))
             return
         }
         val internal = StoragePaths.isInternalDataDir(this)
@@ -374,6 +385,12 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun migrateStorage(target: File) {
+        if (migrationBusy || StorageMigrator.isMigrating()) {
+            toast(getString(R.string.storage_migrate_busy))
+            return
+        }
+        migrationBusy = true
+        refreshStorageUi()
         val dialog = SyncProgressDialog.show(this, getString(R.string.storage_migrate_title))
         Thread {
             var last = 0L
@@ -395,6 +412,7 @@ class SettingsActivity : AppCompatActivity() {
                 ConfigStore.reload(applicationContext)
             }
             runOnUiThread {
+                migrationBusy = false
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 dialog.dismiss()
                 refreshStorageUi()
@@ -1318,7 +1336,15 @@ class SettingsActivity : AppCompatActivity() {
         toast(getString(R.string.thumbnail_quality_rebuilt, quality))
         Thread {
             try {
-                Thumbnailer.resetAll(applicationContext)
+                val reset = Thumbnailer.resetAll(applicationContext)
+                if (reset.failed > 0) {
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            toast(getString(R.string.thumbnail_quality_reset_failed))
+                        }
+                    }
+                    return@Thread
+                }
                 ThumbLoader.clear()
                 ThumbLoader.warmUp(applicationContext)
                 val cfg = ConfigStore.get(applicationContext)

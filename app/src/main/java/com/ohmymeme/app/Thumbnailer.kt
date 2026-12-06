@@ -156,26 +156,34 @@ object Thumbnailer {
         return removed
     }
 
+    data class ResetResult(val removed: Int, val failed: Int)
+
     /**
      * 按新质量重建：删除全部缩略图与缓存（含云端预取的本地副本），
-     * 由调用方随后触发预热或云端预取。
+     * 保留 `.nomedia` 标记；由调用方随后触发预热或云端预取。
      */
-    fun resetAll(context: Context): Int {
+    fun resetAll(context: Context): ResetResult {
         deleteEpoch++
         var removed = 0
+        var failed = 0
         try {
             StoragePaths.thumbnailDir(context).listFiles().forEach { f ->
                 if (f.isDirectory) return@forEach
+                if (f.name == ".nomedia") return@forEach
                 // 与生成端共用键锁：等待在途写入结束后再删除，避免旧质量文件落盘
                 synchronized(lockFor(f.name.substringBeforeLast('.'))) {
-                    if (f.delete()) removed++
+                    if (f.delete()) removed++ else failed++
                 }
             }
         } catch (e: Exception) {
             android.util.Log.w(TAG, "reset thumbs failed: $e")
+            failed++
         }
         clearCaches()
-        return removed
+        if (failed > 0) {
+            android.util.Log.w(TAG, "reset thumbs incomplete: removed=$removed failed=$failed")
+        }
+        return ResetResult(removed, failed)
     }
 
     /** 启动迁移：清除旧命名 PNG 与中断残留的临时文件，幂等 */

@@ -76,7 +76,8 @@ class MemeDb(context: Context) {
         @Volatile
         private var instance: MemeDb? = null
 
-        fun get(context: Context): MemeDb {
+        fun get(context: Context, skipMigrationGate: Boolean = false): MemeDb {
+            if (!skipMigrationGate) StorageMigrator.awaitIdle()
             return instance ?: synchronized(this) {
                 instance ?: MemeDb(context.applicationContext).also { instance = it }
             }
@@ -90,6 +91,13 @@ class MemeDb(context: Context) {
                     instance = null
                 }
             }
+        }
+    }
+
+    /** 未过滤的 memes 行数（迁移前后完整性校验，包含 stego 行） */
+    fun totalCount(): Int {
+        db.rawQuery("SELECT COUNT(*) FROM memes", null).use {
+            return if (it.moveToFirst()) it.getInt(0) else 0
         }
     }
 

@@ -51,18 +51,19 @@
 - 无 emoji（除非用户要求）
 - 数据库/网络等 IO 用单线程 Executor；缩略图解码使用受限线程池（2 工作线程），`runOnUiThread` 回主线程更新 UI
 - **存储结构严格对齐桌面端** — 表 schema、列名、重命名规则（`{sha256 前16位}{魔数扩展名}`）、缩略图命名、去重逻辑逐条对照桌面端 `src/database.py`/`config.py`，不得随意改动；如需同步桌面端数据层逻辑，以桌面端源码为唯一事实来源
-- 增改功能后同步更新 `README.md` 和 `AGENTS.md`
+- 增改功能后同步更新 `README.md`、`CONTRIBUTING.md` 和 `AGENTS.md`
 
 ## 主要模块
 
 | 文件 | 职责 |
 |------|------|
 | `MainActivity.kt` | 主界面：导入/刷新/搜索/网格/整理模式/拖拽/分享/云行下载 |
-| `SettingsActivity.kt` | 设置页：配置读写、云端同步、局域网互联、备份、更新检查 |
+| `SettingsActivity.kt` | 设置页：配置读写、缩略图质量、存储迁移、云端同步、局域网互联、备份、更新检查 |
 | `MemeDb.kt` | SQLite 封装（7 表 schema 与桌面端逐列一致 + 列迁移） |
 | `ConfigStore.kt` | JSON 配置（DEFAULTS 与桌面端 `config.py` 一致），6 个密钥字段经 Keystore 加解密 |
 | `CryptoUtil.kt` | Android Keystore AES-GCM 加解密（硬件背书密钥） |
 | `StoragePaths.kt` | 路径解析（SAF 树持久化 + `.nomedia` 标记） |
+| `StorageMigrator.kt` | 默认外部目录与内部存储互转（数据库/清单/cache/thumbnails，staging + 失败回滚） |
 | `StorFile.kt` | cache/thumbnails 统一文件句柄（content URI / 真实路径双模式） |
 | `MemeImporter.kt` | 导入管线：去重/魔数/20MiB-2560px 上限/隐写解码 |
 | `CacheScanner.kt` | 缓存扫描（文件名 + 哈希双重去重） |

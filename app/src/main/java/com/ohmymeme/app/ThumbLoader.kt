@@ -45,6 +45,8 @@ object ThumbLoader {
 
     @Volatile
     private var warming = false
+    private var warmAgain = false
+    private val warmLock = Any()
 
     private fun daemonFactory(prefix: String): ThreadFactory {
         return ThreadFactory { r ->
@@ -192,8 +194,14 @@ object ThumbLoader {
 
     /** 后台预热：补齐缺失缩略图，把首次滑动的生成成本挪到启动后空闲时段 */
     fun warmUp(context: Context) {
-        if (warming) return
-        warming = true
+        synchronized(warmLock) {
+            if (warming) {
+                warmAgain = true
+                return
+            }
+            warming = true
+            warmAgain = false
+        }
         Thread({
             try {
                 val memes = MemeDb.get(context).getAll(0, Int.MAX_VALUE)
@@ -230,7 +238,13 @@ object ThumbLoader {
             } catch (e: Exception) {
                 android.util.Log.w(TAG, "warm up failed: $e")
             } finally {
-                warming = false
+                val again = synchronized(warmLock) {
+                    warming = false
+                    val pending = warmAgain
+                    warmAgain = false
+                    pending
+                }
+                if (again) warmUp(context)
             }
         }, "memeWarmUp").apply {
             isDaemon = true

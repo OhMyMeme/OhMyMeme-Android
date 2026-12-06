@@ -296,6 +296,9 @@
     <string name="storage_migrate_done">存储位置已迁移</string>
     <string name="storage_migrate_failed">迁移失败：%1$s</string>
     <string name="storage_migrate_unsupported">自定义目录模式暂不支持内部/外部存储互转</string>
+    <string name="storage_migrate_busy">已有迁移正在进行，请稍候</string>
+    <string name="storage_migrate_sync_active">云端同步进行中，请完成后再迁移存储位置</string>
+    <string name="thumbnail_quality_reset_failed">部分旧缩略图未能删除，请检查存储权限后重试</string>
     <string name="thumbnail_quality_rebuilt">已清除旧缩略图，正在按 %1$d 质量重新生成</string>
     <string name="guide_storage_speed">提示：内部存储的读写速度通常远高于外部存储，外部存储容量更大。之后可在设置中互转。</string>
     <string name="hide_gallery_label">在系统相册中隐藏表情缓存</string>

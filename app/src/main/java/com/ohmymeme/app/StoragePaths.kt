@@ -91,16 +91,22 @@ object StoragePaths {
         }
     }
 
-    fun setDataDir(context: Context, dir: File) {
+    /** 同步落盘（commit）后再更新缓存，供迁移在删除源数据前确认新路径已持久化 */
+    fun setDataDir(context: Context, dir: File): Boolean {
         dir.mkdirs()
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putString(KEY_DATA_DIR, dir.absolutePath).apply()
+        val saved = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(KEY_DATA_DIR, dir.absolutePath).commit()
+        if (!saved) {
+            android.util.Log.w(TAG, "setDataDir commit failed: ${dir.absolutePath}")
+            return false
+        }
         synchronized(this) {
             dataDirCache = dir
             dataDirLoaded = true
             invalidateDirCache()
         }
         android.util.Log.d(TAG, "setDataDir ${dir.absolutePath}")
+        return true
     }
 
     /** 用户选择的 SAF 树 URI（content://.../tree/...），cache/thumbnails 的存放位置 */
