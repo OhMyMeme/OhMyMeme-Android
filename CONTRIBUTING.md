@@ -7,6 +7,8 @@
 - JDK 17+、Android Studio（AGP 9.0.0, Gradle 9.1）
 - Android SDK 36（compileSdk / targetSdk），minSdk 28
 - 依赖用 `gradle/libs.versions.toml` 版本目录管理
+- 扫码连接二维码依赖 `com.journeyapps:zxing-android-embedded`（自带 Camera 权限与扫码 Activity，经 `ScanContract` 走 Activity Result API）
+- `AndroidManifest.xml` 声明 `INTERNET` 与 `ACCESS_NETWORK_STATE`（后者供「移动网络时是否预取云端缩略图」判定，缺失时 `ConnectivityManager.activeNetwork` 抛 `SecurityException` 导致启动崩溃）
 
 ```bash
 ./gradlew :app:compileDebugKotlin   # 快速编译验证（约 12-19s）
@@ -47,20 +49,21 @@
 - Kotlin，原生视图（AppCompat + RecyclerView + ConstraintLayout，**无 Compose**）
 - 无冗余注释；Kotlin 按语言惯例写类型标注
 - 无 emoji（除非用户要求）
-- 数据库/IO 在单线程 Executor 中执行，`runOnUiThread` 回主线程更新 UI
+- 数据库/网络等 IO 用单线程 Executor；缩略图解码使用受限线程池（2 工作线程），`runOnUiThread` 回主线程更新 UI
 - **存储结构严格对齐桌面端** — 表 schema、列名、重命名规则（`{sha256 前16位}{魔数扩展名}`）、缩略图命名、去重逻辑逐条对照桌面端 `src/database.py`/`config.py`，不得随意改动；如需同步桌面端数据层逻辑，以桌面端源码为唯一事实来源
-- 增改功能后同步更新 `README.md` 和 `AGENTS.md`
+- 增改功能后同步更新 `README.md`、`CONTRIBUTING.md` 和 `AGENTS.md`
 
 ## 主要模块
 
 | 文件 | 职责 |
 |------|------|
 | `MainActivity.kt` | 主界面：导入/刷新/搜索/网格/整理模式/拖拽/分享/云行下载 |
-| `SettingsActivity.kt` | 设置页：配置读写、云端同步、局域网互联、备份、更新检查 |
+| `SettingsActivity.kt` | 设置页：配置读写、缩略图质量、存储迁移、云端同步、局域网互联、备份、更新检查 |
 | `MemeDb.kt` | SQLite 封装（7 表 schema 与桌面端逐列一致 + 列迁移） |
 | `ConfigStore.kt` | JSON 配置（DEFAULTS 与桌面端 `config.py` 一致），6 个密钥字段经 Keystore 加解密 |
 | `CryptoUtil.kt` | Android Keystore AES-GCM 加解密（硬件背书密钥） |
 | `StoragePaths.kt` | 路径解析（SAF 树持久化 + `.nomedia` 标记） |
+| `StorageMigrator.kt` | 默认外部目录与内部存储互转（数据库/清单/cache/thumbnails，staging + 失败时尽力回滚并保留备份） |
 | `StorFile.kt` | cache/thumbnails 统一文件句柄（content URI / 真实路径双模式） |
 | `MemeImporter.kt` | 导入管线：去重/魔数/20MiB-2560px 上限/隐写解码 |
 | `CacheScanner.kt` | 缓存扫描（文件名 + 哈希双重去重） |
@@ -70,6 +73,7 @@
 | `WebpAnim.kt` | 动画 WebP 解析（RIFF/VP8X/ANIM/ANMF），WebP→GIF 帧源 |
 | `CloudSync.kt` | 云端同步（FTP/S3/R2/WebDAV + `meme-index.json` 清单 v3）+ 云端直接使用 |
 | `LanClient.kt` | 局域网互联客户端（UDP 发现 + TCP 握手 + AES-GCM 会话，协议逐字节对齐桌面端 `lan.py`） |
+| `TransferRingView.kt` | 顶栏云端传输进度环（自绘轨道 + 进度弧/不定进度动画） |
 | `QqCacheImporter.kt` + `ShizukuBridge.kt` | 手机 QQ 缓存扫描（Shizuku 远程 shell）+ 双栏可视化勾选导入/转存 |
 | `BackupManager.kt` | ZIP 备份/恢复（staging 校验防路径穿越） |
 | `UpdateChecker.kt` | 版本更新检查（GitHub Releases + 24h TTL + 镜像下载） |

@@ -4,10 +4,9 @@ import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.Context
-import android.graphics.ImageDecoder
+import android.graphics.Bitmap
 import android.graphics.Rect
 import android.graphics.drawable.AnimatedImageDrawable
-import android.graphics.drawable.Drawable
 import android.view.DragEvent
 import android.view.MotionEvent
 import android.view.LayoutInflater
@@ -17,8 +16,6 @@ import android.view.animation.AccelerateInterpolator
 import android.widget.ImageView
 import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
 
 class MemeGridAdapter(
     private val context: Context,
@@ -29,7 +26,6 @@ class MemeGridAdapter(
 ) : RecyclerView.Adapter<MemeGridAdapter.MemeViewHolder>() {
 
     private val items: MutableList<Meme> = items.toMutableList()
-    private val executor: ExecutorService = Executors.newSingleThreadExecutor()
     private var attachedRecycler: RecyclerView? = null
 
     var onItemClick: ((View, Meme) -> Unit)? = null
@@ -49,6 +45,15 @@ class MemeGridAdapter(
     fun currentIds(): List<Long> = items.map { it.id }
 
     fun itemsByIds(ids: Collection<Long>): List<Meme> = items.filter { ids.contains(it.id) }
+
+    fun itemAt(position: Int): Meme? = items.getOrNull(position)
+
+    /** 锚点身份：本地行用稳定 id，云行 id 随清单位置漂移，故退回文件名 */
+    fun anchorKeyOf(meme: Meme): String =
+        if (meme.id > 0) "id:${meme.id}" else "file:${meme.filename}"
+
+    fun positionOfAnchorKey(key: String): Int =
+        items.indexOfFirst { anchorKeyOf(it) == key }
 
     /** 云端下载状态用伴生对象，跨 adapter 实例（reloadData 重建）保持遮罩与防连点 */
     fun setDownloading(id: Long, active: Boolean) {
@@ -118,8 +123,18 @@ class MemeGridAdapter(
         (img.drawable as? AnimatedImageDrawable)?.stop()
         img.setImageResource(R.drawable.ic_photo)
         img.setColorFilter(context.getColor(R.color.muted))
-        img.tag = meme.id
+        // 每次绑定使用独立令牌：云行复用负 id 或列表内 id 变化时，旧回调不会写进当前视图
+        val bindToken = Any()
+        img.tag = bindToken
         name.text = meme.originalName.ifEmpty { meme.filename.substringBeforeLast('.') }
+        // 云卡片：名称左让位云角标（对齐桌面端 .cloud-card .meme-name 的 padding-left: 30px）
+        val namePadDp = if (meme.cloud) 30f else 7f
+        name.setPadding(
+            (namePadDp * holder.itemView.resources.displayMetrics.density).toInt(),
+            name.paddingTop,
+            name.paddingRight,
+            name.paddingBottom
+        )
         badge.visibility = View.GONE
         badge.text = ""
         cloudBadge.visibility = if (meme.cloud) View.VISIBLE else View.GONE
@@ -167,108 +182,50 @@ class MemeGridAdapter(
                 true
             }
         }
-        executor.execute {
-            if (meme.cloud) {
-                loadCloudThumb(img, meme)
-                return@execute
+        val isCancelled = { img.tag !== bindToken }
+        if (meme.cloud) {
+            ThumbLoader.cached(context, meme)?.let { applyThumb(img, it) }
+            ThumbLoader.loadCloudThumb(context, meme, isCancelled) { bitmap ->
+                applyThumb(img, bitmap)
             }
-            val animated = isAnimatedFile(meme)
-            val isGif = meme.mimeType.endsWith("gif") || meme.filename.lowercase().endsWith(".gif")
-            img.post {
-                if (img.tag == meme.id) {
-                    badge.text = when {
-                        meme.fromStego == 1 -> context.getString(R.string.badge_stego)
-                        animated -> if (isGif) context.getString(R.string.badge_gif) else context.getString(R.string.badge_webp)
-                        else -> ""
-                    }
-                    badge.visibility = if (meme.fromStego == 1 || animated) View.VISIBLE else View.GONE
-                }
-            }
-            val autoPlay = ConfigStore.getBoolean(context, "auto_play_gif", true)
-            if (animated && autoPlay) {
-                loadAnimated(img, meme)
-            } else {
-                loadThumb(img, meme)
-            }
-        }
-    }
-
-    private fun isAnimatedFile(meme: Meme): Boolean {
-        if (meme.mimeType.endsWith("gif") || meme.filename.lowercase().endsWith(".gif")) return true
-        if (meme.filename.lowercase().endsWith(".webp")) {
-            val f = StoragePaths.cacheDir(context).child(meme.filename)
-            if (!f.exists) return false
-            return FileUtils.isAnimatedFile(f)
-        }
-        return false
-    }
-
-    private fun loadAnimated(img: ImageView, meme: Meme) {
-        val file = Thumbnailer.findMemeFile(context, meme.filename) ?: return
-        val drawable = decodeAnimated(file)
-        if (drawable == null) {
-            loadThumb(img, meme)
             return
         }
-        if (img.tag != meme.id) return
-        img.post {
-            if (img.tag == meme.id) {
-                img.setColorFilter(null)
-                img.setImageTintList(null)
-                img.setImageDrawable(drawable)
-                (drawable as? AnimatedImageDrawable)?.start()
+        ThumbLoader.cached(context, meme)?.let { applyThumb(img, it) }
+        val autoPlay = ConfigStore.getBoolean(context, "auto_play_gif", true)
+        val isGif = meme.mimeType.endsWith("gif") || meme.filename.lowercase().endsWith(".gif")
+        ThumbLoader.loadThumb(context, meme, isCancelled) { bitmap, animated ->
+            applyThumb(img, bitmap)
+            badge.text = when {
+                meme.fromStego == 1 -> context.getString(R.string.badge_stego)
+                animated -> if (isGif) context.getString(R.string.badge_gif) else context.getString(R.string.badge_webp)
+                else -> ""
             }
-        }
-    }
-
-    private fun decodeAnimated(stor: StorFile): Drawable? {
-        return try {
-            val uri = stor.uri
-            val source = if (uri != null) {
-                ImageDecoder.createSource(context.contentResolver, uri)
-            } else {
-                ImageDecoder.createSource(stor.realFile!!)
-            }
-            ImageDecoder.decodeDrawable(source) { decoder, info, _ ->
-                decoder.setTargetSampleSize(sampleSize(info.size.width, info.size.height, 300))
-            }
-        } catch (e: Exception) {
-            null
-        }
-    }
-
-    private fun loadThumb(img: ImageView, meme: Meme) {
-        val bitmap = Thumbnailer.getThumbBitmap(context, meme.id, meme.filename)
-        if (bitmap != null && img.tag == meme.id) {
-            img.post {
-                if (img.tag == meme.id) {
-                    img.setColorFilter(null)
-                    img.setImageTintList(null)
-                    img.setImageBitmap(bitmap)
+            badge.visibility = if (meme.fromStego == 1 || animated) View.VISIBLE else View.GONE
+            if (animated && autoPlay) {
+                ThumbLoader.loadAnimated(context, meme, isCancelled) { drawable ->
+                    if (drawable != null && img.tag === bindToken) {
+                        img.setColorFilter(null)
+                        img.setImageTintList(null)
+                        img.setImageDrawable(drawable)
+                        (drawable as? AnimatedImageDrawable)?.start()
+                    }
                 }
             }
         }
     }
 
-    private fun loadCloudThumb(img: ImageView, meme: Meme) {
-        val bitmap = Thumbnailer.cloudThumbBitmap(context, meme.fileHash)
-        if (bitmap != null && img.tag == meme.id) {
-            img.post {
-                if (img.tag == meme.id) {
-                    img.setColorFilter(null)
-                    img.setImageTintList(null)
-                    img.setImageBitmap(bitmap)
-                }
-            }
-        }
+    override fun onViewRecycled(holder: MemeViewHolder) {
+        super.onViewRecycled(holder)
+        val img = holder.itemView.findViewById<ImageView>(R.id.img_meme)
+        (img.drawable as? AnimatedImageDrawable)?.stop()
+        img.tag = null
     }
 
-    private fun sampleSize(w: Int, h: Int, target: Int): Int {
-        var sample = 1
-        while (w / sample > target * 2 || h / sample > target * 2) {
-            sample *= 2
-        }
-        return sample
+    private fun applyThumb(img: ImageView, bitmap: Bitmap?) {
+        if (bitmap == null) return
+        img.setColorFilter(null)
+        img.setImageTintList(null)
+        img.setImageBitmap(bitmap)
     }
 
     override fun getItemCount() = items.size

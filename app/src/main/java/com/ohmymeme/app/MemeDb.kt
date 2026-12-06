@@ -3,6 +3,7 @@ package com.ohmymeme.app
 import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import android.os.Looper
 import java.text.Collator
 import java.util.Locale
 
@@ -76,7 +77,11 @@ class MemeDb(context: Context) {
         @Volatile
         private var instance: MemeDb? = null
 
-        fun get(context: Context): MemeDb {
+        fun get(context: Context, skipMigrationGate: Boolean = false): MemeDb {
+            // 后台线程等待迁移结束，避免复制/切换期间打开旧库；主线程不阻塞（由迁移遮罩禁用操作）
+            if (!skipMigrationGate && Looper.myLooper() != Looper.getMainLooper()) {
+                StorageMigrator.awaitIdle()
+            }
             return instance ?: synchronized(this) {
                 instance ?: MemeDb(context.applicationContext).also { instance = it }
             }
@@ -90,6 +95,13 @@ class MemeDb(context: Context) {
                     instance = null
                 }
             }
+        }
+    }
+
+    /** 未过滤的 memes 行数（迁移前后完整性校验，包含 stego 行） */
+    fun totalCount(): Int {
+        db.rawQuery("SELECT COUNT(*) FROM memes", null).use {
+            return if (it.moveToFirst()) it.getInt(0) else 0
         }
     }
 
@@ -574,6 +586,24 @@ class MemeDb(context: Context) {
 
     fun getByHash(fileHash: String): Meme? {
         return queryOne("SELECT * FROM memes WHERE file_hash=? LIMIT 1", arrayOf(fileHash))
+    }
+
+    /** 是否有待删除集合之外的行仍引用该哈希（缩略图按哈希共享，删除时不能误删） */
+    fun hashReferencedOutside(fileHash: String, excludeIds: kotlin.collections.Collection<Long>): Boolean {
+        if (fileHash.isEmpty()) return false
+        val args = mutableListOf(fileHash)
+        val sql = if (excludeIds.isEmpty()) {
+            "SELECT 1 FROM memes WHERE file_hash=? LIMIT 1"
+        } else {
+            args.addAll(excludeIds.map { it.toString() })
+            val placeholders = excludeIds.joinToString(",") { "?" }
+            "SELECT 1 FROM memes WHERE file_hash=? AND id NOT IN ($placeholders) LIMIT 1"
+        }
+        return try {
+            db.rawQuery(sql, args.toTypedArray()).use { it.moveToFirst() }
+        } catch (e: Exception) {
+            false
+        }
     }
 
     fun getByStegoOf(fileHash: String): Meme? {

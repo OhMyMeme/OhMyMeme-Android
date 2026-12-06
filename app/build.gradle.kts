@@ -1,6 +1,6 @@
 import java.util.Properties
 
-val appVersionName = "0.6.0"
+val appVersionName = "0.7.0"
 
 val keystoreProps = Properties().apply {
     val f = rootProject.file("keystore.properties")
@@ -32,7 +32,7 @@ android {
         applicationId = "com.ohmymeme.app"
         minSdk = 28
         targetSdk = 36
-        versionCode = 14
+        versionCode = 15
         versionName = appVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -92,6 +92,7 @@ dependencies {
     implementation(libs.androidx.documentfile)
     implementation(libs.shizuku.api)
     implementation(libs.shizuku.provider)
+    implementation(libs.zxing.embedded)
     testImplementation(libs.junit)
     testImplementation(libs.org.json)
     androidTestImplementation(libs.androidx.junit)

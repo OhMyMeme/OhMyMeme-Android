@@ -1,3 +1,46 @@
+# v0.7.0 — 缩略图质量与内外存储互转 + 相册隐藏 + 抽屉侧栏 + USB 互联
+
+## 新增
+
+- **缩略图质量可调** — 设置页新增质量滑杆（40–100，默认 85，配置键 `thumbnail_quality`），WebP 编码按该值写入，默认值与旧版一致、观感不变；保存后质量变化会清空现有缩略图（保留 `.nomedia`）、清空内存缓存并在后台按新质量重建，云端直接使用开启时重新预取云端缩略图；删除失败保留 `thumbnail_quality_pending`，再次保存相同质量也会重试；「恢复默认」把质量改回 85 时同样触发重建（@RhoPaper；PR #16）
+- **内部/外部存储互转** — 设置页新增迁移按钮，按当前位置显示「迁移到内部存储（更快）」或「迁移到外部存储（释放内部空间）」；迁移 `memes.db`（含 WAL/SHM）、`cloud-index.json`、`cache/`、`thumbnails/`：先写同分区 staging、校验未过滤行数（含隐写行）、备份目标原有数据、替换、持久化新路径并重开数据库复核，最后删除源数据；任一步失败会尽力回滚：切回原位置成功后删除已提升的目标数据并恢复目标备份；切回原位置失败时保留目标位置数据与备份并报错，恢复目标备份失败时保留备份目录并报错，不会继续覆盖（@RhoPaper；PR #16）
+- **存储速度说明** — 首次设置向导的存储步骤与设置页存储区块补充说明：内部存储读写速度通常远高于外部存储，外部存储容量更大；迁移入口同时标注两种选择的取舍（@RhoPaper；PR #16）
+- **自定义目录可隐藏相册图片** — 新增 `hide_from_gallery`（默认开，安卓专有，仅自定义 SAF 目录可用；默认 `Android/data` 位置本就不被相册扫描，开关置灰并说明原因）：在所选目录树根与 `cache/`、`thumbnails/` 写入 `.nomedia`，阻止系统相册扫描表情缓存；关闭时删除三处标记并按图片文件重新编入媒体库；启动、修改存储位置、恢复备份、向导选定目录、重置配置时统一生效（@RhoPaper；PR #14）
+- **侧栏改为抽屉式开合** — 侧栏从推挤网格改为 `translationX` 滑入 + 遮罩淡入（180ms，`PathInterpolator(0.2,0.8,0.2,1)`），点遮罩即可收起；面板宽度仍为内容区 35.5%，左缘右滑展开、侧栏内左滑收起的手势不变；动画中途反向点击从当前位移续接，横竖屏/分屏按新宽度换算（@RhoPaper；PR #12）
+- **USB 互联** — 设置页新增「USB 连接」：读取系统 `adb_enabled`，未开启时弹窗引导到开发者选项并在返回设置页后自动重试；已开启时直接连 `127.0.0.1:端口`（电脑端经 `adb reverse` 转发），跳过 UDP 发现，协议与局域网连接一致（@TNTXZ；提交 4a67d2c）
+- **列表排序切换** — 搜索框左侧新增两段式按钮，可在 manifest 正序/反向与名称 A-Z/Z-A 间切换，`sort_mode` 写入配置并重启保留；名称排序复用 `NameSorter`，manifest 序复用云清单或分组子树顺序，不在清单中的本地新行保持原序排最前，反向模式下清单内行倒序、清单外行放尾部（@TNTXZ；提交 cba7ea1）
+- **顶栏云端传输进度环** — 新增 `TransferRingView`（24dp 自绘轨道 + 进度弧）与 `ic_sync_transfer`，传输中每 600ms 轮询 `CloudSync.transferState()`，按文件数→字节数→不定进度显示并封顶 99%，空闲隐藏，`onStop` 停止轮询（@TNTXZ；提交 cba7ea1）
+- **扫码连接改进** — 扫码页固定竖屏（manifest 覆盖 `CaptureActivity` + `setOrientationLocked(true)`）；二维码携带密钥时自动填入密钥框并提示，随后直接连接；改用 `ScanContract` + Activity Result API，避免误吞其他 `RESULT_OK` 结果（@TNTXZ；提交 cba7ea1）
+- **移动数据缩略图门控** — 新增 `cloud_thumb_mobile_data`（默认关）与设置开关：移动数据下跳过启动时的云端缩略图批量预取，滚动到云端行时的按需单图加载不受影响（@TNTXZ；提交 cba7ea1）
+
+## 修复
+
+- **启动闪退（`SecurityException: android.permission.ACCESS_NETWORK_STATE`）** — 移动网络判断缺少权限，`MainActivity.onCreate → startCloudDirect → isCloudThumbPrefetchAllowed → isOnMobileData` 直接崩溃；manifest 补 `ACCESS_NETWORK_STATE`，并在 `isOnMobileData` 内捕获 `SecurityException` 按非移动网络降级，权限被收回时也不再崩启动（@TNTXZ；提交 cba7ea1）
+- **点击表情后列表跳回顶部（#9）** — `recordUse` 原先无条件 `reloadData()` 并重建 adapter，清掉 RecyclerView 滚动状态；现在只在最近使用视图（顺序会变）刷新，其他视图侧栏可见时只刷计数；`reloadData` 用「关键词/分组/标签/排序」生成视图标识，标识未变时按 `ScrollAnchor`（首个可见行 id + 相对偏移）复位，标识变化才回顶部；不再每次重建 `GridLayoutManager`（@RhoPaper；PR #13；问题 #9 @XTsat）
+- **相册隐藏加固** — `.nomedia` 标记操作串行化并把失败返回设置页提示；树根标记覆盖整棵所选目录；恢复可见时按图片文件重新编入媒体库；`resolveTreeUriPath` 只接受系统外部存储提供方并做 canonical 越界校验、补外置卷 UUID 映射；恢复备份后强制重扫；关闭开关前弹确认，避免删掉目录原有标记；备份不包含 `.nomedia`（@RhoPaper；PR #14）
+- **缩略图并发与生命周期** — 同一缩略图键加锁防并发重写，代际号校验避免质量重置/删除期间写入旧图，临时文件 + rename 原子写，失败计数与重试；用绑定令牌取消过期任务，`onViewRecycled` 停动画并清 tag；删除/恢复路径同步新命名（@RhoPaper；PR #15）
+- **云行缩略图被误删** — 删除本地表情与维护缩略图时保留仍被云行引用的缩略图；预热只列举一次缩略图目录，避免重复遍历（@RhoPaper；PR #15）
+- **旧缩略图命名兼容** — 旧 `thumbnails/{id}_{size}.png` 启动时清理并按需重建，不再写入；新命名 `{sha256}.webp` 与桌面端/云端一致（@RhoPaper；PR #15）
+
+## 性能
+
+- **缩略图管线重构** — 统一 `thumbnails/{sha256}.webp`（64 位哈希优先，缺失回退 `id_{id}.webp`），按最长边等比缩到 150、不放大，临时文件 + rename 原子写；新增进程级 `ThumbLoader`：`LruCache` 按内容哈希缓存已解码位图，2 线程 LIFO 缩略图池 + 独立单线程动图池；启动低优先级后台预热缺失缩略图（每次最多 400 张），删除表情按批只遍历一次缩略图目录并失效内存缓存（@RhoPaper；PR #15；问题 #7 @Yuyears、#10 @Wolf1Spice）
+- **实测（Android 15 模拟器，209 张）** — 首次滚动一遍 210 次解码；再次回滚 250 次绑定全部命中内存缓存、0 次重新解码；切换排序整屏 15 次绑定 0 次解码；搜索 4 个字符只触发 1 次 `reloadData`；缩略图约 5 KB（旧 150×150 PNG 约 26 KB），209 张总量约 4.7 MB 降至约 0.9 MB；线程固定为 2 条缩略图 + 1 条动图，多次刷新不再增长（@RhoPaper；PR #15）
+- **搜索防抖** — 搜索输入 250ms 防抖，避免每敲一个字符整屏重载（@RhoPaper；PR #15）
+- **存储路径解析缓存** — `dataDir`/`dataTreeUri` 与 `dataRoot`/`cache`/`thumbnails` 的 `StorFile` 缓存，存储位置变化时失效；`findMemeFile` 命中缓存 + 缺失短时缓存，避免缺文件时每次绑定全树遍历（@RhoPaper；PR #15）
+- **侧栏动画去卡顿** — 只做位移动画、动画期间不改布局尺寸，网格不再逐帧重新测量；真机 99 分位帧耗时 77ms → 16ms，legacy 卡顿帧 3.95% → 0%（@RhoPaper；PR #12）
+- **减少重复遍历** — 云端删除本地文件时只遍历一次缩略图目录；预热目录列举与批量删除共用单次快照（@RhoPaper；PR #15）
+
+## 其他
+
+- **版本号** — versionCode 15 / versionName 0.7.0（@RhoPaper）
+- **新增依赖** — `com.journeyapps:zxing-android-embedded:4.3.0`（扫码连接）（@TNTXZ；提交 cba7ea1）
+- **新增权限** — `android.permission.ACCESS_NETWORK_STATE`（移动网络判断）（@TNTXZ；提交 cba7ea1）
+- **测试** — 84 个单测通过，新增 `ThumbnailNamesTest` 等；`:app:lintDebug` 0 error（warning 与基线一致）（@RhoPaper；PR #15、#16）
+- **兼容性** — 升级后首次启动会清理旧 PNG 缩略图并按需重建，属预期行为；自定义 SAF 目录与默认外部/内部目录是两套机制，内外互转仅在默认目录之间可用（@RhoPaper；PR #15、#16）
+- **贡献者** — 本版本代码来自 @RhoPaper（PR #12–#16）与 @TNTXZ（提交 cba7ea1、4a67d2c）；issue 反馈来自 @Yuyears（#7）、@XTsat（#9）、@Wolf1Spice（#10）
+- 更新 `README.md`、`AGENTS.md`、`CONTRIBUTING.md`（@RhoPaper、@TNTXZ）
+
 # v0.6.0 — 手势刷新 + 清单分组开关 + 复制后缀模式 + WebDAV 证书确认
 
 ## 新增

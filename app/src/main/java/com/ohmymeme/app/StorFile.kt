@@ -132,6 +132,29 @@ class StorFile private constructor(
         openOutputStream().use { it.write(bytes) }
     }
 
+    /**
+     * 原子写：真实路径先写同名临时文件再 rename 覆盖，避免并发/中断留下半截文件；
+     * SAF 无跨文档原子替换语义，退化为截断覆盖（同进程内由 Thumbnailer 按键串行化）。
+     */
+    fun writeBytesAtomic(bytes: ByteArray) {
+        val target = file
+        if (target == null) {
+            writeBytes(bytes)
+            return
+        }
+        val tmp = File(target.parentFile, target.name + ".tmp")
+        try {
+            tmp.writeBytes(bytes)
+            if (!tmp.renameTo(target)) {
+                target.writeBytes(bytes)
+                tmp.delete()
+            }
+        } catch (e: Exception) {
+            tmp.delete()
+            target.writeBytes(bytes)
+        }
+    }
+
     fun delete(): Boolean = file?.delete() ?: (doc?.delete() ?: false)
 
     fun copyTo(dest: File) {

@@ -21,6 +21,16 @@ class ConfigDefaultsTest {
     }
 
     @Test
+    fun galleryHiddenFromSystemAlbumByDefault() {
+        assertEquals(true, ConfigStore.DEFAULTS["hide_from_gallery"])
+    }
+
+    @Test
+    fun thumbnailQualityDefaultsTo85() {
+        assertEquals(85, ConfigStore.DEFAULTS["thumbnail_quality"])
+    }
+
+    @Test
     fun gifSuffixKeepsStem() {
         assertEquals("a.gif", MemeCopyProcessor.gifSuffixName("a.png"))
         assertEquals("a.b.gif", MemeCopyProcessor.gifSuffixName("a.b.webp"))

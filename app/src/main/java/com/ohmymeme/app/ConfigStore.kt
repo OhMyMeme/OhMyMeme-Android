@@ -25,6 +25,8 @@ object ConfigStore {
         "language" to "zh-CN",
         "cache_max_size_mb" to 500,
         "thumbnail_size" to 150,
+        "thumbnail_quality" to 85,
+        "thumbnail_quality_pending" to false,
         "sync_auto_fetch_index" to false,
         "sync_auto_sync" to false,
         "sync_type" to "",
@@ -35,6 +37,7 @@ object ConfigStore {
         "sync_threads" to 3,
         "cloud_direct" to true,
         "cloud_thumb_auto_push" to true,
+        "cloud_thumb_mobile_data" to false,
         "manifest_include_tags" to true,
         "manifest_include_favorites" to true,
         "manifest_include_collections" to true,
@@ -69,6 +72,7 @@ object ConfigStore {
         "copy_avoid_webp" to false,
         "show_uncategorized" to true,
         "record_recent_use" to true,
+        "hide_from_gallery" to true,
         "s3_addressing_style" to "virtual",
         "s3_signature_version" to "s3",
         "theme" to "dark",
@@ -77,7 +81,8 @@ object ConfigStore {
         "auto_play_gif" to true,
         "try_original_image" to false,
         "lan_port" to 17852,
-        "lan_secret" to ""
+        "lan_secret" to "",
+        "sort_mode" to "manifest"
     )
 
     @Volatile

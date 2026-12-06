@@ -1,12 +1,24 @@
 package com.ohmymeme.app
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.app.AlertDialog
 import android.content.ClipData
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.widget.FrameLayout
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.PickVisualMediaRequest
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import android.text.Editable
 import android.text.Spannable
@@ -18,6 +30,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
+import android.view.animation.PathInterpolator
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.EditText
@@ -50,15 +63,56 @@ class MainActivity : AppCompatActivity() {
     private val activeTags = mutableSetOf<String>()
     private val expandedSidebarIds = mutableSetOf<Long>()
     private var sortModeEnabled = false
+    private var sortOrder = "manifest"
     private var manageMode = false
+    private lateinit var btnSortManifest: ImageView
+    private lateinit var btnSortName: TextView
+    private lateinit var syncTransferWrap: FrameLayout
+    private lateinit var syncTransferRing: TransferRingView
+    private val syncTransferHandler = Handler(Looper.getMainLooper())
     private val selectedIds = mutableSetOf<Long>()
     private var latestReloadId = 0L
+    private val searchHandler = Handler(Looper.getMainLooper())
+    private val searchReload = Runnable { reloadData() }
+    private val warmUpHandler = Handler(Looper.getMainLooper())
+    private val migrationWaitHandler = Handler(Looper.getMainLooper())
+    private var migrationWaitDialog: AlertDialog? = null
+    private val migrationWaitPoll = object : Runnable {
+        override fun run() {
+            if (!StorageMigrator.isMigrating()) {
+                migrationWaitDialog?.dismiss()
+                migrationWaitDialog = null
+                reloadData()
+                return
+            }
+            migrationWaitHandler.postDelayed(this, 500)
+        }
+    }
+    /** 上次渲染网格时的视图标识，相同则说明只是数据刷新，需要保持滚动位置 */
+    private var renderedViewKey: String? = null
+    /** 侧栏收起期间记录过最近使用，展开时需补刷一次计数 */
+    private var sidebarBarsDirty = false
+    /** 刷新待定的锚点跳过文件名：刷新被后续刷新取代时由接替者沿用（该卡片会移到最近使用首位） */
+    private var pendingAnchorSkipFilename: String? = null
+    /** 上一次刷新登记的锚点：布局还没消费就又刷新时，按身份在新列表里重新解析，避免按旧行号错位 */
+    private var pendingScrollAnchor: ScrollAnchor? = null
     private var qqExportEntries: List<QqCacheImporter.Entry> = emptyList()
     private var sidebarSwipeActive = false
     private var sidebarSwipeClosing = false
     private var sidebarSwipeConsumeUp = false
     private var sidebarSwipeX = 0f
     private var sidebarSwipeY = 0f
+    private var sidebarOpen = false
+    private var sidebarAnimator: ValueAnimator? = null
+    // 抽屉当前位移比例：0 = 完全展开，1 = 完全收起。按比例而非像素记录，
+    // 宽度变化（旋转/分屏）时动画无需按旧坐标重算，直接按新宽度换算位移。
+    private var sidebarOffset = 1f
+    /** 抽屉打开时系统返回键先收起抽屉，不直接退出主界面 */
+    private val sidebarBackCallback = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            if (sidebarOpen) animateSidebar(false)
+        }
+    }
 
     companion object {
         private const val COLLECTION_FAVORITES = -2L
@@ -66,6 +120,14 @@ class MainActivity : AppCompatActivity() {
         private const val COLLECTION_UNCATEGORIZED = -4L
         private const val EDGE_SWIPE_START_DP = 16
         private const val EDGE_SWIPE_DISTANCE_DP = 64
+        // 侧栏宽度 = 内容区宽 × 0.55/(1+0.55)，与旧版 layout_weight 比例一致
+        private const val SIDEBAR_WIDTH_RATIO = 0.55f
+        private const val SIDEBAR_ANIM_MS = 180L
+        private const val SEARCH_DEBOUNCE_MS = 250L
+        private const val WARM_UP_DELAY_MS = 1500L
+        // 与桌面端 #sidebar 的 width 过渡曲线一致（cubic-bezier(0.2, 0.8, 0.2, 1)）
+        private val SIDEBAR_INTERPOLATOR = PathInterpolator(0.2f, 0.8f, 0.2f, 1f)
+        private val SORT_MODES = setOf("manifest", "manifest_desc", "name_asc", "name_desc")
     }
 
     private val importLauncher =
@@ -111,23 +173,32 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+        onBackPressedDispatcher.addCallback(this, sidebarBackCallback)
         Shizuku.addRequestPermissionResultListener(qqPermissionListener)
 
         setupLogo()
         setupTitleButtons()
         setupBars()
         setupSearch()
+        setupSortOrder()
+        setupSyncTransfer()
         setupSwipeRefresh()
         ensureFirstRunSetup()
         autoSyncIfConfigured()
         startCloudDirect()
         autoUpdateIfDue()
         handleIncomingIntent(intent)
-        executor.execute { StoragePaths.ensureNomedia(applicationContext) }
+        executor.execute {
+            StoragePaths.applyGalleryVisibility(applicationContext)
+            Thumbnailer.migrateLegacy(applicationContext)
+        }
+        warmUpHandler.postDelayed({ ThumbLoader.warmUp(applicationContext) }, WARM_UP_DELAY_MS)
     }
 
     override fun onDestroy() {
         Shizuku.removeRequestPermissionResultListener(qqPermissionListener)
+        searchHandler.removeCallbacks(searchReload)
+        warmUpHandler.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
 
@@ -138,6 +209,7 @@ class MainActivity : AppCompatActivity() {
         val on = cfg.optBoolean("cloud_direct", true) &&
             cfg.optString("sync_type", "").isNotEmpty()
         if (!on) return
+        val prefetchAllowed = isCloudThumbPrefetchAllowed()
         executor.execute {
             try {
                 CloudSync.refreshCloudManifest(this)
@@ -146,10 +218,12 @@ class MainActivity : AppCompatActivity() {
             }
             runOnUiThread { reloadData() }
             syncExecutor.execute {
-                try {
-                    CloudSync.prefetchCloudThumbs(this)
-                } catch (e: Exception) {
-                    android.util.Log.w(TAG, "cloud thumb prefetch failed: $e")
+                if (prefetchAllowed) {
+                    try {
+                        CloudSync.prefetchCloudThumbs(this)
+                    } catch (e: Exception) {
+                        android.util.Log.w(TAG, "cloud thumb prefetch failed: $e")
+                    }
                 }
                 try {
                     CloudSync.autoPushThumbs(this)
@@ -157,6 +231,27 @@ class MainActivity : AppCompatActivity() {
                     android.util.Log.w(TAG, "cloud thumb auto-push failed: $e")
                 }
             }
+        }
+    }
+
+    /** 启动批预取门控：移动网络且开关关闭时跳过；WiFi 不受限；滚动按需加载不受此门控影响 */
+    private fun isCloudThumbPrefetchAllowed(): Boolean {
+        val cfg = ConfigStore.get(this)
+        if (cfg.optBoolean("cloud_thumb_mobile_data", false)) return true
+        return !isOnMobileData()
+    }
+
+    private fun isOnMobileData(): Boolean {
+        return try {
+            val cm = getSystemService(CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+            val net = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(net) ?: return false
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return false
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+        } catch (e: SecurityException) {
+            // 缺少 ACCESS_NETWORK_STATE 时按非移动网络处理，不能因网络状态查询中断启动
+            android.util.Log.w(TAG, "network state unavailable: $e")
+            false
         }
     }
 
@@ -345,10 +440,186 @@ class MainActivity : AppCompatActivity() {
 
                 override fun afterTextChanged(s: android.text.Editable?) {
                     currentKeyword = s?.toString() ?: ""
-                    reloadData()
+                    searchHandler.removeCallbacks(searchReload)
+                    searchHandler.postDelayed(searchReload, SEARCH_DEBOUNCE_MS)
                 }
             }
         )
+    }
+
+    private fun setupSortOrder() {
+        btnSortManifest = findViewById(R.id.btn_sort_manifest)
+        btnSortName = findViewById(R.id.btn_sort_name)
+        sortOrder = ConfigStore.get(this).optString("sort_mode", "manifest")
+            .takeIf { it in SORT_MODES } ?: "manifest"
+        btnSortManifest.setOnClickListener { toggleManifestSort() }
+        btnSortName.setOnClickListener { toggleNameSort() }
+        updateSortOrderUi()
+    }
+
+    /** 左块 manifest 正/反向切换，右块名称 A-Z/Z-A 切换 */
+    private fun toggleManifestSort() {
+        sortOrder = if (sortOrder == "manifest") "manifest_desc" else "manifest"
+        persistSortOrder()
+    }
+
+    private fun toggleNameSort() {
+        sortOrder = if (sortOrder == "name_asc") "name_desc" else "name_asc"
+        persistSortOrder()
+    }
+
+    private fun persistSortOrder() {
+        ConfigStore.set(this, "sort_mode", sortOrder)
+        ConfigStore.save(this)
+        updateSortOrderUi()
+        reloadData()
+    }
+
+    private fun updateSortOrderUi() {
+        val manifestActive = sortOrder.startsWith("manifest")
+        val nameActive = sortOrder.startsWith("name")
+        btnSortManifest.setImageResource(
+            if (sortOrder == "manifest_desc") R.drawable.ic_sort_asc else R.drawable.ic_sort_desc
+        )
+        btnSortManifest.contentDescription = getString(
+            if (sortOrder == "manifest_desc") R.string.sort_order_manifest_desc
+            else R.string.sort_order_manifest
+        )
+        applySortHalf(btnSortManifest, isLeft = true, active = manifestActive, desc = sortOrder == "manifest_desc")
+        btnSortName.text =
+            if (nameActive && sortOrder == "name_desc") getString(R.string.sort_name_za)
+            else getString(R.string.sort_name_az)
+        btnSortName.contentDescription = getString(
+            if (nameActive && sortOrder == "name_desc") R.string.sort_order_name_desc
+            else R.string.sort_order_name
+        )
+        applySortHalf(btnSortName, isLeft = false, active = nameActive, desc = sortOrder == "name_desc")
+    }
+
+    private fun applySortHalf(view: View, isLeft: Boolean, active: Boolean, desc: Boolean) {
+        val r = 8f * resources.displayMetrics.density
+        val radii = if (isLeft) floatArrayOf(r, r, 0f, 0f, 0f, 0f, r, r)
+        else floatArrayOf(0f, 0f, r, r, r, r, 0f, 0f)
+        val bg = GradientDrawable()
+        bg.setCornerRadii(radii)
+        bg.setColor(
+            when {
+                !active -> Color.TRANSPARENT
+                desc -> ContextCompat.getColor(this, R.color.primary_strong)
+                else -> ContextCompat.getColor(this, R.color.accent)
+            }
+        )
+        view.background = bg
+        val contentColor = if (active) Color.WHITE else ContextCompat.getColor(this, R.color.muted)
+        when (view) {
+            is ImageView -> view.imageTintList = android.content.res.ColorStateList.valueOf(contentColor)
+            is TextView -> view.setTextColor(contentColor)
+        }
+    }
+
+    /** 当前生效的排序模式：视图标识与排序必须取自同一来源，避免配置变更后仍沿用旧锚点 */
+    private fun currentSortMode(): String =
+        ConfigStore.get(this).optString("sort_mode", "manifest").takeIf { it in SORT_MODES } ?: "manifest"
+
+    /** 按给定排序模式对展示列表排序（本地+云混合行均参与） */
+    private fun applySortOrder(rows: List<Meme>, collectionId: Long?, mode: String): List<Meme> {
+        val nameOf = { m: Meme -> m.originalName.ifEmpty { m.filename.substringBeforeLast('.') } }
+        if (mode == "name_asc" || mode == "name_desc") {
+            val cmp = Comparator<Meme> { a, b -> NameSorter.compare(nameOf(a), nameOf(b)) }
+            return if (mode == "name_asc") rows.sortedWith(cmp)
+            else rows.sortedWith(cmp).reversed()
+        }
+        val order = manifestOrderSource(collectionId)
+        if (order.isEmpty()) return rows
+        val pos = HashMap<String, Int>()
+        order.forEachIndexed { i, f -> if (f !in pos) pos[f] = i }
+        val extras = rows.filter { it.filename !in pos }
+        val paired = rows.filter { it.filename in pos }.sortedBy { pos[it.filename]!! }
+        return if (mode == "manifest") extras + paired else paired.asReversed() + extras
+    }
+
+    /** manifest 顺序源：云端清单（分组取子树序）→ 本地默认序（对齐桌面端本地清单回退） */
+    private fun manifestOrderSource(collectionId: Long?): List<String> {
+        val cloud: List<String> = try {
+            if (collectionId != null && collectionId > 0) {
+                CloudSync.cloudCollectionOrder(this, collectionId)
+            } else {
+                CloudSync.manifestOrderCached(this)
+            }
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "manifest order source failed: $e")
+            emptyList()
+        }
+        if (cloud.isNotEmpty()) return cloud
+        return try {
+            MemeDb.get(this).getAll(0, Int.MAX_VALUE).map { it.filename }
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    /** 顶栏云端传输进度图标（复刻桌面端 SyncStatusBadge：files→bytes→不定进度环） */
+    private fun setupSyncTransfer() {
+        syncTransferWrap = findViewById(R.id.sync_transfer_wrap)
+        syncTransferRing = findViewById(R.id.sync_transfer_ring)
+    }
+
+    private val syncTransferPolling = object : Runnable {
+        override fun run() {
+            val s = CloudSync.transferState()
+            if (s.active) {
+                syncTransferWrap.visibility = View.VISIBLE
+                when {
+                    s.filesTotal > 0 -> syncTransferRing.setProgress(
+                        minOf(s.filesDone.toFloat() / s.filesTotal, 0.99f)
+                    )
+                    s.bytesTotal > 0 -> syncTransferRing.setProgress(
+                        minOf(s.bytesDone.toFloat() / s.bytesTotal, 0.99f)
+                    )
+                    else -> syncTransferRing.setIndeterminate()
+                }
+            } else {
+                syncTransferWrap.visibility = View.GONE
+                syncTransferRing.reset()
+            }
+            syncTransferHandler.postDelayed(this, 600)
+        }
+    }
+
+    private fun showMigrationWait() {
+        if (migrationWaitDialog != null) return
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.storage_migrate_title)
+            .setMessage(R.string.storage_migrating_wait)
+            .setCancelable(false)
+            .create()
+        migrationWaitDialog = dialog
+        dialog.show()
+        migrationWaitHandler.postDelayed(migrationWaitPoll, 500)
+    }
+
+    private fun dismissMigrationWait() {
+        migrationWaitHandler.removeCallbacks(migrationWaitPoll)
+        migrationWaitDialog?.dismiss()
+        migrationWaitDialog = null
+    }
+
+    override fun onResume() {
+        super.onResume()
+        syncTransferHandler.postDelayed(syncTransferPolling, 600)
+        if (StorageMigrator.isMigrating()) showMigrationWait() else dismissMigrationWait()
+    }
+
+    override fun onStop() {
+        migrationWaitHandler.removeCallbacks(migrationWaitPoll)
+        migrationWaitDialog?.dismiss()
+        migrationWaitDialog = null
+        syncTransferHandler.removeCallbacks(syncTransferPolling)
+        if (::syncTransferWrap.isInitialized) {
+            syncTransferWrap.visibility = View.GONE
+            syncTransferRing.reset()
+        }
+        super.onStop()
     }
 
     private fun setupBars() {
@@ -360,6 +631,39 @@ class MainActivity : AppCompatActivity() {
             rv.layoutManager = LinearLayoutManager(this)
             rv.adapter = SidebarTreeAdapter(emptyList(), emptySet())
         }
+        // 屏幕宽度变化（旋转/分屏）后重算抽屉宽度
+        findViewById<View>(R.id.content_root).addOnLayoutChangeListener { _, l, _, r, _, ol, _, or, _ ->
+            if (r - l != or - ol) applySidebarWidth()
+        }
+        applySidebarWidth()
+        findViewById<View>(R.id.sidebar_scrim).setOnClickListener { animateSidebar(false) }
+    }
+
+    private fun applySidebarWidth() {
+        val total = findViewById<View>(R.id.content_root).width
+        val base = if (total > 0) total else resources.displayMetrics.widthPixels
+        val width = (base * SIDEBAR_WIDTH_RATIO / (1f + SIDEBAR_WIDTH_RATIO)).toInt()
+        val panel = findViewById<View>(R.id.sidebar_panel)
+        if (panel.layoutParams.width == width) return
+        panel.layoutParams = panel.layoutParams.apply { this.width = width }
+        // 动画期间宽度变化：按新宽度立即重算当前帧位移，避免沿用旧宽度坐标而跳变或停半路
+        if (sidebarAnimator != null) applySidebarOffset(sidebarOffset)
+    }
+
+    private fun isLayoutRtl(): Boolean =
+        resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
+
+    /** 收起态位移：面板在 `layout_gravity="start"` 侧，LTR 向左移出、RTL 向右移出 */
+    private fun sidebarOffscreen(width: Int): Float =
+        if (isLayoutRtl()) width.toFloat() else -width.toFloat()
+
+    private fun applySidebarOffset(fraction: Float) {
+        val panel = findViewById<View>(R.id.sidebar_panel)
+        val scrim = findViewById<View>(R.id.sidebar_scrim)
+        val f = fraction.coerceIn(0f, 1f)
+        sidebarOffset = f
+        panel.translationX = sidebarOffscreen(panel.layoutParams.width) * f
+        scrim.alpha = 1f - f
     }
 
     private fun reloadBars() {
@@ -449,14 +753,72 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+        sidebarBarsDirty = false
     }
 
-    private fun toggleSidebar() {
-        val rv = findViewById<RecyclerView>(R.id.rv_sidebar)
-        val open = rv.visibility != View.VISIBLE
-        rv.visibility = if (open) View.VISIBLE else View.GONE
+    private fun toggleSidebar() = animateSidebar(!sidebarOpen)
+
+    /**
+     * 侧栏开合过渡：抽屉式纯位移 + 遮罩淡入，不改任何布局尺寸。
+     * 早期版本用 layout_weight 连续插值，会让网格 RecyclerView 每帧重新测量布局
+     * （3 列 ConstraintLayout 卡片 + clipToOutline + 文本测量），真机单帧超出 16ms 掉帧；
+     * 改为 translationX 后网格不再重排，动画只走渲染层位移。
+     */
+    private fun animateSidebar(opening: Boolean) {
+        val panel = findViewById<View>(R.id.sidebar_panel)
+        val scrim = findViewById<View>(R.id.sidebar_scrim)
+        sidebarOpen = opening
+        sidebarBackCallback.isEnabled = opening
         findViewById<ImageView>(R.id.btn_sidebar)
-            .setImageResource(if (open) R.drawable.ic_close else R.drawable.ic_sidebar)
+            .setImageResource(if (opening) R.drawable.ic_close else R.drawable.ic_sidebar)
+        // 收起期间记录过最近使用，展开时先补刷计数再滑动，避免滑入后看到旧值再跳一次
+        if (opening && sidebarBarsDirty) reloadBars()
+        applySidebarWidth()
+        // 先清引用再取消：ValueAnimator.cancel() 同步回调 onAnimationEnd，
+        // 若引用仍在，旧回调会通过身份检查并 finish，提前掐掉刚起的过渡
+        val previousAnimator = sidebarAnimator
+        sidebarAnimator = null
+        previousAnimator?.cancel()
+        if (opening) {
+            scrim.visibility = View.VISIBLE
+            panel.visibility = View.VISIBLE
+        }
+        val from = sidebarOffset
+        val to = if (opening) 0f else 1f
+        // 先摆到当前比例位置，避免面板刚可见时闪一帧展开态
+        applySidebarOffset(from)
+        val progress = abs(to - from)
+        if (progress < 0.01f) {
+            finishSidebar(opening)
+            return
+        }
+        val animator = ValueAnimator.ofFloat(from, to)
+        animator.duration = (SIDEBAR_ANIM_MS * progress).toLong().coerceIn(60L, SIDEBAR_ANIM_MS)
+        animator.interpolator = SIDEBAR_INTERPOLATOR
+        animator.addUpdateListener { anim -> applySidebarOffset(anim.animatedValue as Float) }
+        animator.addListener(object : AnimatorListenerAdapter() {
+            override fun onAnimationEnd(animation: Animator) {
+                if (sidebarAnimator !== animation) return
+                sidebarAnimator = null
+                finishSidebar(opening)
+            }
+        })
+        sidebarAnimator = animator
+        animator.start()
+    }
+
+    private fun finishSidebar(opening: Boolean) {
+        val panel = findViewById<View>(R.id.sidebar_panel)
+        val scrim = findViewById<View>(R.id.sidebar_scrim)
+        if (opening) {
+            applySidebarOffset(0f)
+        } else {
+            applySidebarOffset(1f)
+            panel.visibility = View.GONE
+            panel.translationX = 0f
+            scrim.visibility = View.GONE
+            scrim.alpha = 0f
+        }
     }
 
     /** 边缘右滑打开侧栏 / 侧栏内左滑关闭（对齐桌面端侧栏条滑动手势），仅观察不拦截子视图 */
@@ -466,18 +828,27 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun detectSidebarSwipe(ev: MotionEvent): Boolean {
+        val rtl = isLayoutRtl()
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                val sidebar = findViewById<RecyclerView>(R.id.rv_sidebar)
-                sidebarSwipeClosing = sidebar.visibility == View.VISIBLE
+                val panel = findViewById<View>(R.id.sidebar_panel)
+                sidebarSwipeClosing = sidebarOpen
                 sidebarSwipeConsumeUp = false
                 val loc = IntArray(2)
                 if (sidebarSwipeClosing) {
-                    sidebar.getLocationInWindow(loc)
-                    sidebarSwipeActive = ev.x >= loc[0] && ev.x <= loc[0] + sidebar.width
+                    panel.getLocationInWindow(loc)
+                    sidebarSwipeActive = ev.x >= loc[0] && ev.x <= loc[0] + panel.width
                 } else {
-                    findViewById<View>(android.R.id.content).getLocationInWindow(loc)
-                    sidebarSwipeActive = ev.x >= loc[0] && ev.x <= loc[0] + dp(EDGE_SWIPE_START_DP)
+                    // 收起态从 start 边向内滑：LTR 左缘 / RTL 右缘
+                    val root = findViewById<View>(android.R.id.content)
+                    root.getLocationInWindow(loc)
+                    val edge = dp(EDGE_SWIPE_START_DP)
+                    sidebarSwipeActive = if (rtl) {
+                        val right = loc[0] + root.width
+                        ev.x >= right - edge && ev.x <= right
+                    } else {
+                        ev.x >= loc[0] && ev.x <= loc[0] + edge
+                    }
                 }
                 sidebarSwipeX = ev.x
                 sidebarSwipeY = ev.y
@@ -487,9 +858,10 @@ class MainActivity : AppCompatActivity() {
                 if (sidebarSwipeActive) {
                     val dx = ev.x - sidebarSwipeX
                     val dy = ev.y - sidebarSwipeY
-                    if (abs(dx) >= dp(EDGE_SWIPE_DISTANCE_DP) && abs(dx) > abs(dy) &&
-                        ((sidebarSwipeClosing && dx < 0) || (!sidebarSwipeClosing && dx > 0))
-                    ) {
+                    // 展开朝 end 边滑（LTR 右 / RTL 左），收起朝 start 边滑，方向相反
+                    val openSign = if (rtl) -1f else 1f
+                    val want = if (sidebarSwipeClosing) -openSign else openSign
+                    if (abs(dx) >= dp(EDGE_SWIPE_DISTANCE_DP) && abs(dx) > abs(dy) && dx * want > 0) {
                         sidebarSwipeActive = false
                         sidebarSwipeConsumeUp = true
                         toggleSidebar()
@@ -591,7 +963,7 @@ class MainActivity : AppCompatActivity() {
                 val memes = adapter?.itemsByIds(ids) ?: emptyList()
                 executor.execute {
                     try {
-                        memes.forEach { deleteMemeFiles(it) }
+                        deleteMemeFiles(memes)
                         MemeDb.get(this).deleteMemes(ids)
                         runOnUiThread {
                             toast(getString(R.string.manage_delete_done, ids.size))
@@ -894,11 +1266,29 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun reloadData() {
+    /**
+     * 当前视图的身份：关键词/分组/标签/排序都参与，用于区分「数据刷新」与「换视图」。
+     * 标签按 `长度:内容` 逐条拼接（netstring 风格），避免单个标签 `a, b` 与 `a`+`b` 编码后相同。
+     */
+    private fun viewKeyOf(keyword: String, collectionId: Long?, tags: List<String>, sortMode: String): String {
+        val key = StringBuilder()
+        key.append(keyword.length).append(':').append(keyword).append('|')
+        key.append(collectionId ?: "none").append('|')
+        tags.sorted().forEach { key.append(it.length).append(':').append(it) }
+        key.append('|').append(sortMode)
+        return key.toString()
+    }
+
+    private fun reloadData(anchorSkipFilename: String? = null) {
         reloadBars()
         val keyword = currentKeyword
         val collectionId = activeCollectionId
         val tags = activeTags.toList()
+        val sortMode = currentSortMode()
+        val viewKey = viewKeyOf(keyword, collectionId, tags, sortMode)
+        // 本次刷新可能被后续刷新取代（latestReloadId），跳过项须交给接替的刷新继续生效
+        val skipFilename = anchorSkipFilename ?: pendingAnchorSkipFilename
+        pendingAnchorSkipFilename = skipFilename
         latestReloadId += 1
         val reloadId = latestReloadId
         executor.execute {
@@ -949,11 +1339,24 @@ class MainActivity : AppCompatActivity() {
                     )
                 }
             }
-            val rows = display
+            val rows = applySortOrder(display, collectionId, sortMode)
             runOnUiThread {
                 if (reloadId != latestReloadId) return@runOnUiThread
+                // 本次是最新刷新，跳过项已消费，后续刷新不必再跳过
+                pendingAnchorSkipFilename = null
+                // 配置可能被恢复备份等外部路径改写，缓存值与图标随之对齐
+                if (sortOrder != sortMode) {
+                    sortOrder = sortMode
+                    updateSortOrderUi()
+                }
                 findViewById<RecyclerView>(R.id.rv_memes).let { rv ->
-                    rv.layoutManager = GridLayoutManager(this, 3)
+                    // 过滤条件未变说明只是数据刷新（记录最近使用/改名/收藏等），保留滚动位置；
+                    // 过滤条件变化才回到顶部。重建 adapter 会丢弃 RecyclerView 的滚动状态，必须手动复位。
+                    val sameView = viewKey == renderedViewKey
+                    val pinned = if (sameView) rv.scrollAnchor(skipFilename) else null
+                    if ((rv.layoutManager as? GridLayoutManager)?.spanCount != 3) {
+                        rv.layoutManager = GridLayoutManager(this, 3)
+                    }
                     rv.setPadding(12, 12, 12, if (manageMode) 76 else 12)
                     (rv.getTag(R.id.tag_sort_helper) as? ItemTouchHelper)?.attachToRecyclerView(null)
                     rv.setTag(R.id.tag_sort_helper, null)
@@ -966,6 +1369,22 @@ class MainActivity : AppCompatActivity() {
                         onDragFailed = { anchor, meme -> showMemeMenu(anchor, meme) }
                     }
                     rv.adapter = adapter
+                    // 同视图连续刷新时布局还没消费上一次的请求，此时按身份在新列表里重新解析，
+                    // 直接沿用旧行号会把视口摆到另一张卡片上；列表为空则丢弃待恢复锚点
+                    val anchor = if (adapter.itemCount > 0) {
+                        pinned ?: pendingScrollAnchor?.takeIf { sameView }
+                    } else null
+                    if (anchor != null) {
+                        rv.restoreScrollAnchor(anchor, adapter)
+                        pendingScrollAnchor = anchor
+                    } else {
+                        // 没有可恢复的锚点（换视图、或空列表）就显式回顶部：
+                        // scrollToPosition* 只是登记待处理位置，下次布局才消费，
+                        // 且换 adapter 不会清掉已登记的旧位置，否则新视图会停在上一视图的锚点
+                        rv.scrollToPosition(0)
+                        pendingScrollAnchor = null
+                    }
+                    renderedViewKey = viewKey
                     val helper = ItemTouchHelper(SortCallback(adapter, collectionId))
                     adapter.onReorderStart = { holder -> helper.startDrag(holder) }
                     helper.attachToRecyclerView(rv)
@@ -975,6 +1394,44 @@ class MainActivity : AppCompatActivity() {
                     if (rows.isEmpty()) View.VISIBLE else View.GONE
             }
         }
+    }
+
+    /**
+     * 重建 adapter 后复位滚动用的锚点：按身份找回同一张卡片，行已被删除时退回行号，
+     * 保证插入/删除后视口不移动。身份对本地行取 id，云行 id 由清单位置派生（清单增删一条就整体错位），
+     * 故云行退回文件名，同名行也不会认错卡片。
+     */
+    private data class ScrollAnchor(val position: Int, val offset: Int, val key: String)
+
+    /**
+     * 取首屏可见行的锚点。`skipFilename` 用于最近使用视图：被点击的表情会移到第一位，
+     * 拿它当锚点会得到位置 0 且负偏移无法生效（回弹到顶部），改为锚定另一张未移动的可见卡片。
+     */
+    private fun RecyclerView.scrollAnchor(skipFilename: String? = null): ScrollAnchor? {
+        val lm = layoutManager as? GridLayoutManager ?: return null
+        val grid = adapter as? MemeGridAdapter ?: return null
+        val first = lm.findFirstVisibleItemPosition()
+        if (first == RecyclerView.NO_POSITION) return null
+        var index = first
+        while (index <= lm.findLastVisibleItemPosition()) {
+            val item = grid.itemAt(index)
+            if (item != null && item.filename != skipFilename) {
+                val view = lm.findViewByPosition(index) ?: return null
+                return ScrollAnchor(index, view.top - paddingTop, grid.anchorKeyOf(item))
+            }
+            index++
+        }
+        // 可见范围内只剩被跳过的那一行：退回行号锚点
+        val view = lm.findViewByPosition(first) ?: return null
+        return ScrollAnchor(first, view.top - paddingTop, "")
+    }
+
+    private fun RecyclerView.restoreScrollAnchor(anchor: ScrollAnchor, adapter: MemeGridAdapter) {
+        if (adapter.itemCount <= 0) return
+        val lm = layoutManager as? GridLayoutManager ?: return
+        val byKey = if (anchor.key.isNotEmpty()) adapter.positionOfAnchorKey(anchor.key) else -1
+        val pos = if (byKey >= 0) byKey else anchor.position.coerceIn(0, adapter.itemCount - 1)
+        lm.scrollToPositionWithOffset(pos, anchor.offset)
     }
 
     private fun showMemeMenu(anchor: View, meme: Meme) {
@@ -1297,10 +1754,21 @@ class MainActivity : AppCompatActivity() {
         if (!ConfigStore.get(this).optBoolean("record_recent_use", true)) return
         executor.execute {
             MemeDb.get(this).recordUse(meme.id)
-            val recentEmpty = activeCollectionId == COLLECTION_RECENT && MemeDb.get(this).getRecent(1).isEmpty()
+            val recentEmpty = MemeDb.get(this).getRecent(1).isEmpty()
             runOnUiThread {
-                if (recentEmpty) activeCollectionId = null
-                reloadData()
+                // 落库期间用户可能已切到最近使用视图、或展开侧栏，判断须在回调里现取
+                val inRecentView = activeCollectionId == COLLECTION_RECENT
+                if (inRecentView && recentEmpty) activeCollectionId = null
+                val sidebarVisible = findViewById<RecyclerView>(R.id.rv_sidebar)?.isShown == true
+                when {
+                    // 只有依赖最近使用的视图才需要重建网格（顺序/内容会变），
+                    // 其余视图点卡片后不刷新，避免重建 adapter 打断滚动、闪缩略图、延迟分享面板。
+                    // 被点击的表情会移到最近使用首位，锚点须跳过它，改用其它未移动的可见卡片
+                    inRecentView -> reloadData(anchorSkipFilename = meme.filename)
+                    sidebarVisible -> reloadBars()
+                    // 侧栏收起时看不到计数：记脏，展开时再补刷新
+                    else -> sidebarBarsDirty = true
+                }
             }
         }
     }
@@ -1340,11 +1808,19 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun deleteMemeFiles(meme: Meme) {
-        Thumbnailer.findMemeFile(this, meme.filename)?.delete()
-        StoragePaths.thumbnailDir(this).listFiles()
-            .filter { it.name.startsWith("${meme.id}_") }
-            .forEach { it.delete() }
+    private fun deleteMemeFiles(meme: Meme) = deleteMemeFiles(listOf(meme))
+
+    private fun deleteMemeFiles(memes: List<Meme>) {
+        if (memes.isEmpty()) return
+        memes.forEach {
+            Thumbnailer.findMemeFile(this, it.filename)?.delete()
+            ThumbLoader.invalidate(it)
+        }
+        // 已删除的本地行可能仍在云端清单里（云行会重新出现），保留其哈希缩略图
+        val keepHashes = memes.mapNotNull { m ->
+            m.fileHash.takeIf { it.isNotEmpty() && CloudSync.isCloudReferenced(this, it) }
+        }.toSet()
+        Thumbnailer.deleteThumbs(this, memes, keepHashes)
     }
 
     private fun pickImages() {
@@ -1446,7 +1922,7 @@ class MainActivity : AppCompatActivity() {
     private fun rescanCache(pullRefresh: Boolean = false) {
         executor.execute {
             val added = try {
-                CacheScanner.scan(this)
+                CacheScanner.scan(this).also { Thumbnailer.clearMissing() }
             } catch (e: Exception) {
                 android.util.Log.w(TAG, "rescanCache failed: $e")
                 0
@@ -1478,6 +1954,7 @@ class MainActivity : AppCompatActivity() {
     private fun doImport(uris: List<Uri>) {
         executor.execute {
             val result = MemeImporter.importUris(this, uris)
+            Thumbnailer.clearMissing()
             runOnUiThread {
                 var msg = getString(R.string.import_done, result.imported)
                 if (result.rejected > 0) msg += getString(R.string.import_rejected, result.rejected)

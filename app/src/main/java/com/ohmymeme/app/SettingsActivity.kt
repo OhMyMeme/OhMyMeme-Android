@@ -1,10 +1,11 @@
-﻿package com.ohmymeme.app
+package com.ohmymeme.app
 
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.text.Spannable
 import android.text.SpannableString
 import android.text.style.ForegroundColorSpan
@@ -13,6 +14,7 @@ import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.CompoundButton
 import android.widget.EditText
+import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
@@ -20,6 +22,8 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import com.google.android.material.switchmaterial.SwitchMaterial
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
@@ -28,6 +32,7 @@ class SettingsActivity : AppCompatActivity() {
 
     private val TAG = "OhMyMeme/SettingsActivity"
     private var suppressManifestGuard = false
+    private var usbPending = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -38,6 +43,7 @@ class SettingsActivity : AppCompatActivity() {
         setupSpinners()
         setupVersion()
         loadConfig()
+        setupThumbnailQuality()
         setupManifestGuards()
         setupButtons()
         setupExportLogs()
@@ -45,6 +51,14 @@ class SettingsActivity : AppCompatActivity() {
         setupStorage()
         setupLan()
         setupQuickSettings()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (usbPending) {
+            usbPending = false
+            connectUsb()
+        }
     }
 
     private fun setupTitle() {
@@ -156,10 +170,18 @@ class SettingsActivity : AppCompatActivity() {
     private fun loadConfig() {
         val cfg = ConfigStore.get(this)
         findViewById<SwitchMaterial>(R.id.sw_gif).isChecked = cfg.optBoolean("auto_play_gif", true)
+        val quality = Thumbnailer.clampQuality(
+            cfg.optInt("thumbnail_quality", Thumbnailer.DEFAULT_QUALITY)
+        )
+        findViewById<SeekBar>(R.id.sb_thumb_quality).progress = quality
+        findViewById<TextView>(R.id.tv_thumb_quality).text =
+            getString(R.string.thumbnail_quality_value, quality)
         findViewById<SwitchMaterial>(R.id.sw_uncategorized).isChecked =
             cfg.optBoolean("show_uncategorized", true)
         findViewById<SwitchMaterial>(R.id.sw_record_recent).isChecked =
             cfg.optBoolean("record_recent_use", true)
+        findViewById<SwitchMaterial>(R.id.sw_hide_gallery).isChecked =
+            cfg.optBoolean("hide_from_gallery", true)
         findViewById<Spinner>(R.id.sp_s3_addressing).setSelection(
             if (cfg.optString("s3_addressing_style", "virtual") == "path") 1 else 0
         )
@@ -174,6 +196,8 @@ class SettingsActivity : AppCompatActivity() {
             cfg.optBoolean("cloud_direct", true)
         findViewById<SwitchMaterial>(R.id.sw_cloud_thumb_push).isChecked =
             cfg.optBoolean("cloud_thumb_auto_push", true)
+        findViewById<SwitchMaterial>(R.id.sw_cloud_thumb_mobile_data).isChecked =
+            cfg.optBoolean("cloud_thumb_mobile_data", false)
         findViewById<SwitchMaterial>(R.id.sw_sync_fetch).isChecked =
             cfg.optBoolean("sync_auto_fetch_index", false)
         findViewById<SwitchMaterial>(R.id.sw_sync_auto).isChecked =
@@ -260,9 +284,20 @@ class SettingsActivity : AppCompatActivity() {
     private fun setupButtons() {
         findViewById<View>(R.id.btn_save).setOnClickListener { saveConfig() }
         findViewById<View>(R.id.btn_reset).setOnClickListener {
+            val oldQuality = Thumbnailer.clampQuality(
+                ConfigStore.getInt(this, "thumbnail_quality", Thumbnailer.DEFAULT_QUALITY)
+            )
+            val oldPending = ConfigStore.getBoolean(this, "thumbnail_quality_pending", false)
             ConfigStore.reset(this)
             ConfigStore.reload(this)
             loadConfig()
+            applyGalleryVisibilityAsync()
+            val newQuality = Thumbnailer.clampQuality(
+                ConfigStore.getInt(this, "thumbnail_quality", Thumbnailer.DEFAULT_QUALITY)
+            )
+            if (oldQuality != newQuality || oldPending) {
+                rebuildThumbnails(newQuality)
+            }
             toast(getString(R.string.config_reset))
         }
         findViewById<TextView>(R.id.btn_test_connection).setOnClickListener { testConnection() }
@@ -301,13 +336,128 @@ class SettingsActivity : AppCompatActivity() {
             }
         }
 
+    private val qrScanLauncher = registerForActivityResult(ScanContract()) { result ->
+        val contents = result?.contents ?: return@registerForActivityResult
+        handleLanQr(contents)
+    }
+
+    @Volatile
+    private var migrationBusy = false
+
     private fun setupStorage() {
-        findViewById<TextView>(R.id.tv_storage_path).text =
-            getString(R.string.storage_current, StoragePaths.describeDataLocation(this))
+        refreshStorageUi()
         findViewById<TextView>(R.id.btn_change_storage).setOnClickListener {
             val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
             storageDirLauncher.launch(intent)
         }
+        findViewById<TextView>(R.id.btn_migrate_storage).setOnClickListener {
+            confirmMigrateStorage()
+        }
+        updateGallerySwitch()
+    }
+
+    private fun refreshStorageUi() {
+        findViewById<TextView>(R.id.tv_storage_path).text =
+            getString(R.string.storage_current, StoragePaths.describeDataLocation(this))
+        val migrate = findViewById<TextView>(R.id.btn_migrate_storage)
+        val internal = StoragePaths.isInternalDataDir(this)
+        val allowed = StoragePaths.canMigrateInternalExternal(this) && !migrationBusy
+        migrate.isEnabled = allowed
+        migrate.alpha = if (allowed) 1f else 0.45f
+        migrate.text = getString(
+            if (internal) R.string.btn_migrate_storage_external
+            else R.string.btn_migrate_storage_internal
+        )
+    }
+
+    private fun confirmMigrateStorage() {
+        if (!StoragePaths.canMigrateInternalExternal(this)) {
+            toast(getString(R.string.storage_migrate_unsupported))
+            return
+        }
+        if (migrationBusy || StorageMigrator.isMigrating()) {
+            toast(getString(R.string.storage_migrate_busy))
+            return
+        }
+        if (CloudSync.transferState().active) {
+            toast(getString(R.string.storage_migrate_sync_active))
+            return
+        }
+        val internal = StoragePaths.isInternalDataDir(this)
+        val target = if (internal) StoragePaths.defaultExternalDir(this) else StoragePaths.internalDir(this)
+        val current = StoragePaths.describeDataLocation(this)
+        android.app.AlertDialog.Builder(this)
+            .setTitle(R.string.storage_migrate_title)
+            .setMessage(getString(R.string.storage_migrate_message, current, target.absolutePath))
+            .setPositiveButton(R.string.ok) { _, _ -> migrateStorage(target) }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun migrateStorage(target: File) {
+        if (migrationBusy || StorageMigrator.isMigrating()) {
+            toast(getString(R.string.storage_migrate_busy))
+            return
+        }
+        migrationBusy = true
+        refreshStorageUi()
+        val dialog = SyncProgressDialog.show(this, getString(R.string.storage_migrate_title))
+        Thread {
+            var last = 0L
+            val result = try {
+                StorageMigrator.migrate(applicationContext, target) { copied, total, name ->
+                    dialog.progress.bytesTotal = total
+                    dialog.progress.report((copied - last).coerceAtLeast(0L), name)
+                    last = copied
+                }
+            } catch (e: Exception) {
+                StorageMigrator.Result(false, target, e.message)
+            }
+            if (result.ok) {
+                try {
+                    StoragePaths.applyGalleryVisibility(applicationContext, forceRescan = true)
+                } catch (e: Exception) {
+                    // ignore
+                }
+                ConfigStore.reload(applicationContext)
+            }
+            runOnUiThread {
+                migrationBusy = false
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                dialog.dismiss()
+                refreshStorageUi()
+                updateGallerySwitch()
+                if (result.ok) {
+                    setResult(RESULT_OK)
+                    toast(getString(R.string.storage_migrate_done))
+                } else {
+                    toast(getString(R.string.storage_migrate_failed, result.error ?: "error"))
+                }
+            }
+        }.start()
+    }
+
+    private fun setupThumbnailQuality() {
+        val seek = findViewById<SeekBar>(R.id.sb_thumb_quality)
+        seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                val quality = Thumbnailer.clampQuality(progress)
+                findViewById<TextView>(R.id.tv_thumb_quality).text =
+                    getString(R.string.thumbnail_quality_value, quality)
+            }
+
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        })
+    }
+
+    /** 相册隐藏只对自定义目录有意义；默认位置在应用私有目录，系统相册不会扫描 */
+    private fun updateGallerySwitch() {
+        val custom = StoragePaths.useSaf(this)
+        findViewById<SwitchMaterial>(R.id.sw_hide_gallery).isEnabled = custom
+        findViewById<TextView>(R.id.tv_hide_gallery_hint).text = getString(
+            if (custom) R.string.hide_gallery_hint_custom else R.string.hide_gallery_hint_default
+        )
     }
 
     private fun onStorageDirPicked(uri: Uri) {
@@ -371,7 +521,18 @@ class SettingsActivity : AppCompatActivity() {
     private fun applyStorageTree(uri: Uri) {
         StoragePaths.setDataTree(this, uri)
         ConfigStore.invalidate()
-        Thread { StoragePaths.ensureNomedia(this) }.start()
+        applyGalleryVisibilityAsync()
+        updateGallerySwitch()
+        refreshStorageUi()
+    }
+
+    /** 后台同步 .nomedia；失败时提示开关未真正生效 */
+    private fun applyGalleryVisibilityAsync(forceRescan: Boolean = false) {
+        Thread {
+            if (!StoragePaths.applyGalleryVisibility(applicationContext, forceRescan)) {
+                runOnUiThread { toast(getString(R.string.hide_gallery_apply_failed)) }
+            }
+        }.start()
     }
 
     // ─── 局域网互联 ───
@@ -384,6 +545,8 @@ class SettingsActivity : AppCompatActivity() {
         findViewById<TextView>(R.id.btn_lan_scan).setOnClickListener { scanLan() }
         findViewById<TextView>(R.id.btn_lan_connect).setOnClickListener { connectLan() }
         findViewById<TextView>(R.id.btn_lan_direct).setOnClickListener { connectDirect() }
+        findViewById<TextView>(R.id.btn_lan_qr).setOnClickListener { scanLanQr() }
+        findViewById<TextView>(R.id.btn_lan_usb).setOnClickListener { connectUsb() }
         findViewById<TextView>(R.id.btn_lan_pull).setOnClickListener {
             lanOp(R.id.btn_lan_pull, getString(R.string.btn_lan_pull)) { c, p -> LanClient.pull(this, c, p) }
         }
@@ -563,6 +726,80 @@ class SettingsActivity : AppCompatActivity() {
         doConnect(LanClient.LanPeer(ip = ip, port = port, name = ip, os = "", ver = "", needSecret = false))
     }
 
+    /** USB 直连：电脑端经 ADB 端口转发在本机回环上提供服务，直连 127.0.0.1，无需同一局域网 */
+    private fun connectUsb() {
+        val port = textOf(R.id.et_lan_port).toIntOrNull() ?: LanClient.DEFAULT_PORT
+        if (port !in 1..65535) {
+            toast(getString(R.string.lan_direct_invalid))
+            return
+        }
+        if (!adbEnabled()) {
+            android.app.AlertDialog.Builder(this)
+                .setTitle(getString(R.string.lan_usb_adb_title))
+                .setMessage(getString(R.string.lan_usb_adb_msg))
+                .setPositiveButton(getString(R.string.lan_usb_adb_go)) { _, _ ->
+                    usbPending = true
+                    val intent = Intent("android.settings.APPLICATION_DEVELOPMENT_SETTINGS")
+                    try {
+                        startActivity(intent)
+                    } catch (e: Exception) {
+                        usbPending = false
+                        toast(e.message ?: getString(R.string.lan_usb_adb_msg))
+                    }
+                }
+                .setNegativeButton(android.R.string.cancel) { d, _ -> d.dismiss() }
+                .show()
+            return
+        }
+        toast(getString(R.string.lan_usb_hint))
+        findViewById<EditText>(R.id.et_lan_direct).setText("127.0.0.1:$port")
+        doConnect(LanClient.LanPeer(ip = "127.0.0.1", port = port, name = "127.0.0.1", os = "", ver = "", needSecret = false))
+    }
+
+    /** 读取系统 USB 调试开关（adb_enabled 对应用可见，无需权限）；读失败按已开启处理 */
+    private fun adbEnabled(): Boolean {
+        return try {
+            Settings.Global.getInt(contentResolver, "adb_enabled", 0) == 1
+        } catch (e: Exception) {
+            true
+        }
+    }
+
+    /** 扫码直连：调起相机识别二维码（电脑端 LAN 区块生成，内容 = IP + 端口 + 密钥） */
+    private fun scanLanQr() {
+        val options = ScanOptions()
+        options.setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+        options.setPrompt(getString(R.string.lan_qr_prompt))
+        options.setBeepEnabled(false)
+        // 竖屏扫描：与 manifest 的 CaptureActivity screenOrientation=portrait 一致
+        options.setOrientationLocked(true)
+        qrScanLauncher.launch(options)
+    }
+
+    private fun handleLanQr(raw: String) {
+        val obj = try {
+            org.json.JSONObject(raw.trim())
+        } catch (e: Exception) {
+            toast(getString(R.string.lan_qr_invalid))
+            return
+        }
+        if (obj.optString("app") != "ohmymeme") {
+            toast(getString(R.string.lan_qr_invalid))
+            return
+        }
+        val ip = obj.optString("ip")
+        val port = obj.optInt("port", 0)
+        if (ip.isEmpty() || port !in 1..65535) {
+            toast(getString(R.string.lan_qr_invalid))
+            return
+        }
+        val secret = obj.optString("secret", "")
+        findViewById<EditText>(R.id.et_lan_direct).setText("$ip:$port")
+        findViewById<EditText>(R.id.et_lan_secret).setText(secret)
+        if (secret.isNotEmpty()) toast(getString(R.string.lan_qr_secret_filled))
+        doConnect(LanClient.LanPeer(ip = ip, port = port, name = ip, os = "", ver = "", needSecret = secret.isNotEmpty()))
+    }
+
     private fun doConnect(peer: LanClient.LanPeer) {
         val btn = findViewById<TextView>(R.id.btn_lan_connect)
         btn.isEnabled = false
@@ -705,14 +942,20 @@ class SettingsActivity : AppCompatActivity() {
                 } finally {
                     tmp.delete()
                 }
-                StoragePaths.ensureNomedia(this)
+                // 恢复会替换 config.json，先重载再按新配置维护 .nomedia；被索引过的图片需强制重扫
+                ConfigStore.reload(this)
+                Thumbnailer.migrateLegacy(this)
+                Thumbnailer.clearCaches()
+                ThumbLoader.clear()
+                val galleryOk = StoragePaths.applyGalleryVisibility(this, forceRescan = true)
                 runOnUiThread {
                     btn.isEnabled = true
                     btn.text = getString(R.string.btn_restore)
-                    ConfigStore.reload(this)
                     loadConfig()
+                    setupStorage()
                     setResult(RESULT_OK)
                     toast(getString(R.string.restore_done))
+                    if (!galleryOk) toast(getString(R.string.hide_gallery_apply_failed))
                 }
             } catch (e: Exception) {
                 runOnUiThread {
@@ -999,14 +1242,46 @@ class SettingsActivity : AppCompatActivity() {
         doSaveConfig()
     }
 
+    /** 关闭相册隐藏会连带移除目录树根的标记，先向用户确认解除整棵目录的隐藏 */
     private fun doSaveConfig() {
+        val oldHide = ConfigStore.getBoolean(this, "hide_from_gallery", true)
+        val newHide = findViewById<SwitchMaterial>(R.id.sw_hide_gallery).isChecked
+        if (oldHide && !newHide) {
+            android.app.AlertDialog.Builder(this)
+                .setTitle(getString(R.string.hide_gallery_disable_title))
+                .setMessage(getString(R.string.hide_gallery_disable_message))
+                .setPositiveButton(getString(R.string.ok)) { _, _ -> writeConfig() }
+                .setNegativeButton(getString(R.string.cancel)) { _, _ ->
+                    findViewById<SwitchMaterial>(R.id.sw_hide_gallery).isChecked = true
+                }
+                .setOnCancelListener {
+                    findViewById<SwitchMaterial>(R.id.sw_hide_gallery).isChecked = true
+                }
+                .show()
+            return
+        }
+        writeConfig()
+    }
+
+    private fun writeConfig() {
         val oldType = ConfigStore.get(this).optString("sync_type", "")
         val oldCloudDirect = ConfigStore.get(this).optBoolean("cloud_direct", true)
+        val oldHideGallery = ConfigStore.getBoolean(this, "hide_from_gallery", true)
+        val oldQuality = Thumbnailer.clampQuality(
+            ConfigStore.getInt(this, "thumbnail_quality", Thumbnailer.DEFAULT_QUALITY)
+        )
+        val oldPending = ConfigStore.getBoolean(this, "thumbnail_quality_pending", false)
+        val newQuality = Thumbnailer.clampQuality(findViewById<SeekBar>(R.id.sb_thumb_quality).progress)
+        val needsRebuild = oldQuality != newQuality || oldPending
         val newType = syncTypes[findViewById<Spinner>(R.id.sp_sync_type).selectedItemPosition]
         val newCloudDirect = findViewById<SwitchMaterial>(R.id.sw_cloud_direct).isChecked
+        val newHideGallery = findViewById<SwitchMaterial>(R.id.sw_hide_gallery).isChecked
         ConfigStore.set(this, "auto_play_gif", findViewById<SwitchMaterial>(R.id.sw_gif).isChecked)
         ConfigStore.set(this, "show_uncategorized", findViewById<SwitchMaterial>(R.id.sw_uncategorized).isChecked)
         ConfigStore.set(this, "record_recent_use", findViewById<SwitchMaterial>(R.id.sw_record_recent).isChecked)
+        ConfigStore.set(this, "hide_from_gallery", newHideGallery)
+        ConfigStore.set(this, "thumbnail_quality", newQuality)
+        ConfigStore.set(this, "thumbnail_quality_pending", needsRebuild)
         ConfigStore.set(this, "copy_resize_mode", findViewById<Spinner>(R.id.sp_copy_mode).selectedItemPosition)
         ConfigStore.set(this, "copy_avoid_webp", findViewById<SwitchMaterial>(R.id.sw_copy_avoid_webp).isChecked)
         ConfigStore.set(this, "sync_auto_fetch_index", findViewById<SwitchMaterial>(R.id.sw_sync_fetch).isChecked)
@@ -1016,6 +1291,7 @@ class SettingsActivity : AppCompatActivity() {
         ConfigStore.set(this, "manifest_include_collections", findViewById<SwitchMaterial>(R.id.sw_manifest_collections).isChecked)
         ConfigStore.set(this, "cloud_direct", findViewById<SwitchMaterial>(R.id.sw_cloud_direct).isChecked)
         ConfigStore.set(this, "cloud_thumb_auto_push", findViewById<SwitchMaterial>(R.id.sw_cloud_thumb_push).isChecked)
+        ConfigStore.set(this, "cloud_thumb_mobile_data", findViewById<SwitchMaterial>(R.id.sw_cloud_thumb_mobile_data).isChecked)
         ConfigStore.set(this, "sync_type", newType)
         ConfigStore.set(this, "sync_delete_remote", findViewById<SwitchMaterial>(R.id.sw_delete_remote).isChecked)
         ConfigStore.set(this, "sync_remove_local", findViewById<SwitchMaterial>(R.id.sw_remove_local).isChecked)
@@ -1059,8 +1335,50 @@ class SettingsActivity : AppCompatActivity() {
         if (oldType != newType || oldCloudDirect != newCloudDirect) {
             CloudSync.clearCloudCache(this)
         }
+        if (oldHideGallery != newHideGallery) {
+            applyGalleryVisibilityAsync()
+        }
+        if (needsRebuild) {
+            rebuildThumbnails(newQuality)
+        }
         android.util.Log.d(TAG, "saveConfig done")
         toast(getString(R.string.config_saved))
+    }
+
+    private fun rebuildThumbnails(quality: Int) {
+        toast(getString(R.string.thumbnail_quality_rebuilt, quality))
+        Thread {
+            var resetOk = false
+            try {
+                ConfigStore.set(applicationContext, "thumbnail_quality_pending", true)
+                ConfigStore.save(applicationContext)
+                val reset = Thumbnailer.resetAll(applicationContext)
+                if (reset.failed > 0) {
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            toast(getString(R.string.thumbnail_quality_reset_failed))
+                        }
+                    }
+                    return@Thread
+                }
+                resetOk = true
+                ConfigStore.set(applicationContext, "thumbnail_quality_pending", false)
+                ConfigStore.save(applicationContext)
+                ThumbLoader.clear()
+                ThumbLoader.warmUp(applicationContext)
+                val cfg = ConfigStore.get(applicationContext)
+                if (cfg.optBoolean("cloud_direct", true) && cfg.optString("sync_type", "").isNotEmpty()) {
+                    CloudSync.prefetchCloudThumbs(applicationContext)
+                }
+            } catch (e: Exception) {
+                android.util.Log.w(TAG, "rebuild thumbs failed: $e")
+            } finally {
+                if (!resetOk) {
+                    ConfigStore.set(applicationContext, "thumbnail_quality_pending", true)
+                    ConfigStore.save(applicationContext)
+                }
+            }
+        }.start()
     }
 
     private fun textOf(id: Int): String {

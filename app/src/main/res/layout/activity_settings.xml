@@ -95,6 +95,64 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="16dp"
+                android:text="@string/thumbnail_section"
+                android:textColor="@color/fg"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingTop="6dp">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="@string/thumbnail_quality_label"
+                    android:textColor="@color/fg_secondary"
+                    android:textSize="12.5sp" />
+
+                <TextView
+                    android:id="@+id/tv_thumb_quality"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:textColor="@color/fg"
+                    android:textSize="12.5sp" />
+            </LinearLayout>
+
+            <SeekBar
+                android:id="@+id/sb_thumb_quality"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:max="100"
+                android:min="40"
+                android:progress="45"
+                android:progressTint="@color/accent"
+                android:thumbTint="@color/accent" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:lineSpacingExtra="2dp"
+                android:text="@string/thumbnail_quality_hint"
+                android:textColor="@color/muted"
+                android:textSize="11.5sp" />
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:layout_marginTop="12dp"
+                android:background="@color/border" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
                 android:text="@string/collections_section"
                 android:textColor="@color/fg"
                 android:textSize="13sp"
@@ -323,6 +381,29 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:checked="true" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingTop="2dp"
+                android:paddingBottom="8dp">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="@string/settings_cloud_thumb_mobile_data"
+                    android:textColor="@color/fg_secondary"
+                    android:textSize="12.5sp" />
+
+                <com.google.android.material.switchmaterial.SwitchMaterial
+                    android:id="@+id/sw_cloud_thumb_mobile_data"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:checked="false" />
             </LinearLayout>
 
             <LinearLayout
@@ -1356,7 +1437,29 @@
                     android:text="@string/btn_lan_direct"
                     android:textColor="@color/fg"
                     android:textSize="12sp" />
+
+                <TextView
+                    android:id="@+id/btn_lan_qr"
+                    android:layout_width="wrap_content"
+                    android:layout_height="38dp"
+                    android:layout_marginStart="8dp"
+                    android:paddingHorizontal="16dp"
+                    android:background="@drawable/btn_secondary"
+                    android:gravity="center"
+                    android:text="@string/btn_lan_qr"
+                    android:textColor="@color/fg"
+                    android:textSize="12sp" />
             </LinearLayout>
+
+            <TextView
+                android:id="@+id/btn_lan_usb"
+                android:layout_width="match_parent"
+                android:layout_height="38dp"
+                android:background="@drawable/btn_secondary"
+                android:gravity="center"
+                android:text="@string/btn_lan_usb"
+                android:textColor="@color/fg"
+                android:textSize="12sp" />
 
             <TextView
                 android:id="@+id/tv_lan_status"
@@ -1753,11 +1856,52 @@
                 android:textSize="11.5sp" />
 
             <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:lineSpacingExtra="2dp"
+                android:text="@string/storage_speed_note"
+                android:textColor="@color/muted"
+                android:textSize="11.5sp" />
+
+            <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
                 android:layout_marginBottom="12dp"
                 android:text="@string/storage_note"
+                android:textColor="@color/muted"
+                android:textSize="11.5sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingTop="6dp">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="@string/hide_gallery_label"
+                    android:textColor="@color/fg_secondary"
+                    android:textSize="12.5sp" />
+
+                <com.google.android.material.switchmaterial.SwitchMaterial
+                    android:id="@+id/sw_hide_gallery"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:checked="true" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/tv_hide_gallery_hint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:layout_marginBottom="12dp"
+                android:lineSpacingExtra="2dp"
                 android:textColor="@color/muted"
                 android:textSize="11.5sp" />
 
@@ -1768,6 +1912,17 @@
                 android:background="@drawable/btn_secondary"
                 android:gravity="center"
                 android:text="@string/btn_change_storage"
+                android:textColor="@color/fg"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/btn_migrate_storage"
+                android:layout_width="match_parent"
+                android:layout_height="38dp"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/btn_secondary"
+                android:gravity="center"
+                android:text="@string/btn_migrate_storage_internal"
                 android:textColor="@color/fg"
                 android:textSize="12sp" />
         </LinearLayout>
