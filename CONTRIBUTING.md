@@ -63,7 +63,7 @@
 | `ConfigStore.kt` | JSON 配置（DEFAULTS 与桌面端 `config.py` 一致），6 个密钥字段经 Keystore 加解密 |
 | `CryptoUtil.kt` | Android Keystore AES-GCM 加解密（硬件背书密钥） |
 | `StoragePaths.kt` | 路径解析（SAF 树持久化 + `.nomedia` 标记） |
-| `StorageMigrator.kt` | 默认外部目录与内部存储互转（数据库/清单/cache/thumbnails，staging + 失败回滚） |
+| `StorageMigrator.kt` | 默认外部目录与内部存储互转（数据库/清单/cache/thumbnails，staging + 失败时尽力回滚并保留备份） |
 | `StorFile.kt` | cache/thumbnails 统一文件句柄（content URI / 真实路径双模式） |
 | `MemeImporter.kt` | 导入管线：去重/魔数/20MiB-2560px 上限/隐写解码 |
 | `CacheScanner.kt` | 缓存扫描（文件名 + 哈希双重去重） |
