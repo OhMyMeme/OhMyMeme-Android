@@ -14,6 +14,9 @@ object Thumbnailer {
 
     private const val TAG = "OhMyMeme/Thumbnailer"
     const val DEFAULT_SIZE = 150
+    const val DEFAULT_QUALITY = 85
+    const val MIN_QUALITY = 40
+    const val MAX_QUALITY = 100
 
     private val SHA256 = Regex("^[0-9a-f]{64}$")
     private val LEGACY_THUMB = Regex("^\\d+_\\d+\\.png$")
@@ -48,6 +51,11 @@ object Thumbnailer {
 
     fun isLegacyThumbName(name: String): Boolean = LEGACY_THUMB.matches(name)
 
+    fun clampQuality(value: Int): Int = value.coerceIn(MIN_QUALITY, MAX_QUALITY)
+
+    private fun qualityOf(context: Context): Int =
+        clampQuality(ConfigStore.getInt(context, "thumbnail_quality", DEFAULT_QUALITY))
+
     fun getThumbBitmap(context: Context, meme: Meme, size: Int = DEFAULT_SIZE): Bitmap? {
         val dir = StoragePaths.thumbnailDir(context)
         val name = thumbFileName(meme)
@@ -57,7 +65,7 @@ object Thumbnailer {
             val epoch = deleteEpoch
             val source = findMemeFile(context, meme.filename) ?: return null
             val bitmap = decodeFit(source, size) ?: return null
-            val bytes = encodeWebp(bitmap)
+            val bytes = encodeWebp(bitmap, qualityOf(context))
             if (bytes != null && epoch == deleteEpoch) {
                 try {
                     dir.createFile(name, "image/webp").writeBytesAtomic(bytes)
@@ -95,7 +103,7 @@ object Thumbnailer {
                 }
             }
             val bitmap = getThumbBitmap(context, meme) ?: return null
-            val bytes = encodeWebp(bitmap)
+            val bytes = encodeWebp(bitmap, qualityOf(context))
             bitmap.recycle()
             return bytes
         }
@@ -145,6 +153,24 @@ object Thumbnailer {
         } catch (e: Exception) {
             android.util.Log.w(TAG, "delete thumbs failed: $e")
         }
+        return removed
+    }
+
+    /**
+     * 按新质量重建：删除全部缩略图与缓存（含云端预取的本地副本），
+     * 由调用方随后触发预热或云端预取。
+     */
+    fun resetAll(context: Context): Int {
+        deleteEpoch++
+        var removed = 0
+        try {
+            StoragePaths.thumbnailDir(context).listFiles().forEach { f ->
+                if (!f.isDirectory && f.delete()) removed++
+            }
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "reset thumbs failed: $e")
+        }
+        clearCaches()
         return removed
     }
 
@@ -248,7 +274,7 @@ object Thumbnailer {
         }
     }
 
-    private fun encodeWebp(bitmap: Bitmap): ByteArray? {
+    private fun encodeWebp(bitmap: Bitmap, quality: Int): ByteArray? {
         return try {
             val out = ByteArrayOutputStream()
             @Suppress("DEPRECATION")
@@ -257,7 +283,7 @@ object Thumbnailer {
             } else {
                 Bitmap.CompressFormat.WEBP
             }
-            if (!bitmap.compress(format, 85, out)) return null
+            if (!bitmap.compress(format, quality, out)) return null
             out.toByteArray()
         } catch (e: Exception) {
             android.util.Log.w(TAG, "encode webp failed: $e")

@@ -88,6 +88,15 @@
                     android:textColor="@color/fg_secondary"
                     android:textSize="14sp" />
 
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:lineSpacingExtra="4dp"
+                    android:text="@string/guide_storage_speed"
+                    android:textColor="@color/muted"
+                    android:textSize="12.5sp" />
+
                 <RadioGroup
                     android:id="@+id/rg_guide_storage"
                     android:layout_width="match_parent"

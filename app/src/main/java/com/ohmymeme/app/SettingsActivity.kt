@@ -14,6 +14,7 @@ import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.CompoundButton
 import android.widget.EditText
+import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
@@ -42,6 +43,7 @@ class SettingsActivity : AppCompatActivity() {
         setupSpinners()
         setupVersion()
         loadConfig()
+        setupThumbnailQuality()
         setupManifestGuards()
         setupButtons()
         setupExportLogs()
@@ -168,6 +170,12 @@ class SettingsActivity : AppCompatActivity() {
     private fun loadConfig() {
         val cfg = ConfigStore.get(this)
         findViewById<SwitchMaterial>(R.id.sw_gif).isChecked = cfg.optBoolean("auto_play_gif", true)
+        val quality = Thumbnailer.clampQuality(
+            cfg.optInt("thumbnail_quality", Thumbnailer.DEFAULT_QUALITY)
+        )
+        findViewById<SeekBar>(R.id.sb_thumb_quality).progress = quality
+        findViewById<TextView>(R.id.tv_thumb_quality).text =
+            getString(R.string.thumbnail_quality_value, quality)
         findViewById<SwitchMaterial>(R.id.sw_uncategorized).isChecked =
             cfg.optBoolean("show_uncategorized", true)
         findViewById<SwitchMaterial>(R.id.sw_record_recent).isChecked =
@@ -324,13 +332,95 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun setupStorage() {
-        findViewById<TextView>(R.id.tv_storage_path).text =
-            getString(R.string.storage_current, StoragePaths.describeDataLocation(this))
+        refreshStorageUi()
         findViewById<TextView>(R.id.btn_change_storage).setOnClickListener {
             val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
             storageDirLauncher.launch(intent)
         }
+        findViewById<TextView>(R.id.btn_migrate_storage).setOnClickListener {
+            confirmMigrateStorage()
+        }
         updateGallerySwitch()
+    }
+
+    private fun refreshStorageUi() {
+        findViewById<TextView>(R.id.tv_storage_path).text =
+            getString(R.string.storage_current, StoragePaths.describeDataLocation(this))
+        val migrate = findViewById<TextView>(R.id.btn_migrate_storage)
+        val internal = StoragePaths.isInternalDataDir(this)
+        val allowed = StoragePaths.canMigrateInternalExternal(this)
+        migrate.isEnabled = allowed
+        migrate.alpha = if (allowed) 1f else 0.45f
+        migrate.text = getString(
+            if (internal) R.string.btn_migrate_storage_external
+            else R.string.btn_migrate_storage_internal
+        )
+    }
+
+    private fun confirmMigrateStorage() {
+        if (!StoragePaths.canMigrateInternalExternal(this)) {
+            toast(getString(R.string.storage_migrate_unsupported))
+            return
+        }
+        val internal = StoragePaths.isInternalDataDir(this)
+        val target = if (internal) StoragePaths.defaultExternalDir(this) else StoragePaths.internalDir(this)
+        val current = StoragePaths.describeDataLocation(this)
+        android.app.AlertDialog.Builder(this)
+            .setTitle(R.string.storage_migrate_title)
+            .setMessage(getString(R.string.storage_migrate_message, current, target.absolutePath))
+            .setPositiveButton(R.string.ok) { _, _ -> migrateStorage(target) }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun migrateStorage(target: File) {
+        val dialog = SyncProgressDialog.show(this, getString(R.string.storage_migrate_title))
+        Thread {
+            var last = 0L
+            val result = try {
+                StorageMigrator.migrate(applicationContext, target) { copied, total, name ->
+                    dialog.progress.bytesTotal = total
+                    dialog.progress.report((copied - last).coerceAtLeast(0L), name)
+                    last = copied
+                }
+            } catch (e: Exception) {
+                StorageMigrator.Result(false, target, e.message)
+            }
+            if (result.ok) {
+                try {
+                    StoragePaths.applyGalleryVisibility(applicationContext, forceRescan = true)
+                } catch (e: Exception) {
+                    // ignore
+                }
+                ConfigStore.reload(applicationContext)
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                dialog.dismiss()
+                refreshStorageUi()
+                updateGallerySwitch()
+                if (result.ok) {
+                    setResult(RESULT_OK)
+                    toast(getString(R.string.storage_migrate_done))
+                } else {
+                    toast(getString(R.string.storage_migrate_failed, result.error ?: "error"))
+                }
+            }
+        }.start()
+    }
+
+    private fun setupThumbnailQuality() {
+        val seek = findViewById<SeekBar>(R.id.sb_thumb_quality)
+        seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                val quality = Thumbnailer.clampQuality(progress)
+                findViewById<TextView>(R.id.tv_thumb_quality).text =
+                    getString(R.string.thumbnail_quality_value, quality)
+            }
+
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        })
     }
 
     /** 相册隐藏只对自定义目录有意义；默认位置在应用私有目录，系统相册不会扫描 */
@@ -405,6 +495,7 @@ class SettingsActivity : AppCompatActivity() {
         ConfigStore.invalidate()
         applyGalleryVisibilityAsync()
         updateGallerySwitch()
+        refreshStorageUi()
     }
 
     /** 后台同步 .nomedia；失败时提示开关未真正生效 */
@@ -1148,6 +1239,10 @@ class SettingsActivity : AppCompatActivity() {
         val oldType = ConfigStore.get(this).optString("sync_type", "")
         val oldCloudDirect = ConfigStore.get(this).optBoolean("cloud_direct", true)
         val oldHideGallery = ConfigStore.getBoolean(this, "hide_from_gallery", true)
+        val oldQuality = Thumbnailer.clampQuality(
+            ConfigStore.getInt(this, "thumbnail_quality", Thumbnailer.DEFAULT_QUALITY)
+        )
+        val newQuality = Thumbnailer.clampQuality(findViewById<SeekBar>(R.id.sb_thumb_quality).progress)
         val newType = syncTypes[findViewById<Spinner>(R.id.sp_sync_type).selectedItemPosition]
         val newCloudDirect = findViewById<SwitchMaterial>(R.id.sw_cloud_direct).isChecked
         val newHideGallery = findViewById<SwitchMaterial>(R.id.sw_hide_gallery).isChecked
@@ -1155,6 +1250,7 @@ class SettingsActivity : AppCompatActivity() {
         ConfigStore.set(this, "show_uncategorized", findViewById<SwitchMaterial>(R.id.sw_uncategorized).isChecked)
         ConfigStore.set(this, "record_recent_use", findViewById<SwitchMaterial>(R.id.sw_record_recent).isChecked)
         ConfigStore.set(this, "hide_from_gallery", newHideGallery)
+        ConfigStore.set(this, "thumbnail_quality", newQuality)
         ConfigStore.set(this, "copy_resize_mode", findViewById<Spinner>(R.id.sp_copy_mode).selectedItemPosition)
         ConfigStore.set(this, "copy_avoid_webp", findViewById<SwitchMaterial>(R.id.sw_copy_avoid_webp).isChecked)
         ConfigStore.set(this, "sync_auto_fetch_index", findViewById<SwitchMaterial>(R.id.sw_sync_fetch).isChecked)
@@ -1211,8 +1307,28 @@ class SettingsActivity : AppCompatActivity() {
         if (oldHideGallery != newHideGallery) {
             applyGalleryVisibilityAsync()
         }
+        if (oldQuality != newQuality) {
+            rebuildThumbnails(newQuality)
+        }
         android.util.Log.d(TAG, "saveConfig done")
         toast(getString(R.string.config_saved))
+    }
+
+    private fun rebuildThumbnails(quality: Int) {
+        toast(getString(R.string.thumbnail_quality_rebuilt, quality))
+        Thread {
+            try {
+                Thumbnailer.resetAll(applicationContext)
+                ThumbLoader.clear()
+                ThumbLoader.warmUp(applicationContext)
+                val cfg = ConfigStore.get(applicationContext)
+                if (cfg.optBoolean("cloud_direct", true) && cfg.optString("sync_type", "").isNotEmpty()) {
+                    CloudSync.prefetchCloudThumbs(applicationContext)
+                }
+            } catch (e: Exception) {
+                android.util.Log.w(TAG, "rebuild thumbs failed: $e")
+            }
+        }.start()
     }
 
     private fun textOf(id: Int): String {

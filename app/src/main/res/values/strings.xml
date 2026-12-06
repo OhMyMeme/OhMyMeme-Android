@@ -277,8 +277,27 @@
     <string name="log_export_failed">日志导出失败</string>
     <string name="log_export_done">日志已导出</string>
 
+    <string name="thumbnail_section">缩略图</string>
+    <string name="thumbnail_quality_label">缩略图质量</string>
+    <string name="thumbnail_quality_value">%1$d（默认 85，范围 40–100）</string>
+    <string name="thumbnail_quality_hint">保存后若质量变化，会清除现有缩略图并按新质量在后台重新生成。质量越高体积越大、首次加载稍慢。</string>
     <string name="storage_section">存储位置</string>
     <string name="storage_note">localdata 目录（数据库/缓存/缩略图），配置文件 config.json 保持不变</string>
+    <string name="storage_speed_note">内部存储的读写速度通常远高于外部存储；外部存储容量更大。原图较多或追求加载速度时建议使用内部存储。</string>
+    <string name="btn_migrate_storage_internal">迁移到内部存储（更快）</string>
+    <string name="btn_migrate_storage_external">迁移到外部存储（释放内部空间）</string>
+    <string name="storage_migrate_title">迁移存储位置</string>
+    <string name="storage_migrate_message">将数据库、缓存与缩略图从
+%1$s
+迁移到
+%2$s
+迁移期间请勿退出应用。是否继续？</string>
+    <string name="storage_migrate_running">正在迁移存储位置，请勿退出应用…</string>
+    <string name="storage_migrate_done">存储位置已迁移</string>
+    <string name="storage_migrate_failed">迁移失败：%1$s</string>
+    <string name="storage_migrate_unsupported">自定义目录模式暂不支持内部/外部存储互转</string>
+    <string name="thumbnail_quality_rebuilt">已清除旧缩略图，正在按 %1$d 质量重新生成</string>
+    <string name="guide_storage_speed">提示：内部存储的读写速度通常远高于外部存储，外部存储容量更大。之后可在设置中互转。</string>
     <string name="hide_gallery_label">在系统相册中隐藏表情缓存</string>
     <string name="hide_gallery_hint_custom">开启时在所选目录及其 cache/、thumbnails/ 写入 .nomedia，系统相册不再显示这些图片；关闭会删除标记文件，图片重新出现在相册中。该目录内的其它图片也会一并隐藏，建议选择专用目录。</string>
     <string name="hide_gallery_apply_failed">相册隐藏设置未能生效，请检查所选目录的写入权限</string>

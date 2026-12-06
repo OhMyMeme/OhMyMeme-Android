@@ -54,7 +54,8 @@ app/src/main/
     GifEncoder.kt       # 自研最小 GIF 编码器（median cut 256 色 + LZW，与 GifFrameDecoder 严格对应）
     GifStego.kt         # STG3 隐写检测 + 7 模式解码 + encode 写入（FULL/LZMA/WebP 候选）+ 自研 PNG 编码
     AndroidGifDecoder.kt# 设备端 WebP→RGBA（反预乘 alpha）
-    Thumbnailer.kt      # 缩略图生成 {sha256}.webp
+    Thumbnailer.kt      # 缩略图生成 {sha256}.webp（等比、原子写、质量可配）
+    StorageMigrator.kt  # 默认外部目录 ↔ 内部存储迁移（数据库/清单/cache/thumbnails，失败回滚）
     MemeCopyProcessor.kt# 复制处理：分享前按 copy_resize_mode 仅改后缀为 GIF（默认）/ 缩放 WebP / 转 GIF / 转隐写 GIF；copy_avoid_webp 开关走 avoidWebp（静态 WebP→PNG/JPG，动图回退原图）
     WebpAnim.kt         # 动画 WebP 解析（RIFF/VP8X/ANIM/ANMF 子块）+ 帧包装，供 WebP→GIF
     BackupManager.kt    # 设置页 ZIP 备份/恢复（db+config+cache+thumbnails，staging 校验防路径穿越）
@@ -80,6 +81,7 @@ Android/data/com.ohmymeme.app/
     ├── cache/                        ← 导入原图，命名 {sha256前16位}{ext}（默认位置）
     └── thumbnails/                   ← {sha256}.webp（默认位置，与桌面端同款）
 ```
+- 设置页可在默认外部目录（`Android/data/.../files`）与内部存储（`filesDir`）之间互转：复制 `memes.db`、`cloud-index.json`、`cache/`、`thumbnails/` 后切换并重开数据库；自定义 SAF 目录不支持互转
 - 用户可在首次运行或设置页经 SAF（`ACTION_OPEN_DOCUMENT_TREE`）选择数据位置：
   - 选中后 `StoragePaths.persistDataTree` 取持久化读写权限并写入探针校验
   - `cache/` 与 `thumbnails/` 通过 `StorFile` 抽象读写（content URI / 真实路径双模式），共享目录在作用域存储下只能走 content URI
@@ -96,14 +98,14 @@ Android/data/com.ohmymeme.app/
 - 单例：`MemeDb.get(context)`，用 `applicationContext` 防泄漏
 
 ### 配置（ConfigStore.kt）
-- `DEFAULTS` 逐字段照搬桌面端 `config.py`，另含安卓专有 `hide_from_gallery=true`（相册隐藏，桌面端无此键，同步到电脑端时被忽略）；字段含 `s3_path`、`webdav_timeout`、`record_recent_use`、`s3_addressing_style="virtual"`、`s3_signature_version="s3"`、`copy_avoid_webp=false`、`copy_resize_mode=4`、`manifest_include_*`、`cloud_direct`、`cloud_thumb_auto_push`、`webdav_allow_insecure=false` 等
+- `DEFAULTS` 逐字段照搬桌面端 `config.py`，另含安卓专有 `hide_from_gallery=true`（相册隐藏）与 `thumbnail_quality=85`（缩略图 WebP 质量，桌面端无此键，同步到电脑端时被忽略）；字段含 `s3_path`、`webdav_timeout`、`record_recent_use`、`s3_addressing_style="virtual"`、`s3_signature_version="s3"`、`copy_avoid_webp=false`、`copy_resize_mode=4`、`manifest_include_*`、`cloud_direct`、`cloud_thumb_auto_push`、`webdav_allow_insecure=false` 等
 - `SECRET_KEYS` 6 个密钥字段（s3_access_key/s3_secret_key/r2_access_key_id/r2_secret_access_key/ftp_password/webdav_password）写入前加密、读取后解密
 - `load()` 在读取时对密钥字段先解密；`save()` 加密副本后写盘；损坏文件回退默认值；**首次运行文件不存在时自动落盘默认配置**
 - 与桌面端差异：桌面端 Fernet，安卓端用 Android Keystore（硬件背书），格式不互通但字段名一致
 
 ### 首次设置向导 / 存储位置
 - `StoragePaths.isFirstRun` 检测（SharedPreferences 标记 `setup_done`），首次启动进入 `SetupGuideActivity` 5 步向导（欢迎 → 存储位置 → 复制处理 → 云同步介绍（可跳过）→ 完成）；向导可退出，下次启动继续（`RESULT_OK` 才 `reloadData`）
-- 存储步：默认位置直接 `markSetupDone`（向导完成时统一打点）；选自定义走 SAF `ACTION_OPEN_DOCUMENT_TREE`，`persistDataTree`（`takePersistableUriPermission` + 探针校验，失败即拒绝并回退默认选项）
+- 存储步说明内部存储速度通常远高于外部存储；默认位置直接 `markSetupDone`（向导完成时统一打点）；选自定义走 SAF `ACTION_OPEN_DOCUMENT_TREE`，`persistDataTree`（`takePersistableUriPermission` + 探针校验，失败即拒绝并回退默认选项）
 - 复制步把 `copy_resize_mode`（从 `copy_mode_options` 动态生成 RadioButton）与 `copy_avoid_webp` 写入 `ConfigStore.save`
 - 设置页修改位置：`onStorageDirPicked` 同样先 `persistDataTree`，弹窗询问是否转移，`moveDataToTree` 用 `StorFile` 只拷贝 `cache`/`thumbnails` 两个子目录（绝不拷贝 memes.db），成功后删除源子树并 `applyStorageTree`
 
@@ -121,7 +123,7 @@ Android/data/com.ohmymeme.app/
 - **权限三态**（`ShizukuBridge`）：`available()`（`pingBinder`）→ `hasPermission()`（`checkSelfPermission`）→ `requestPermission`，结果经 `MainActivity.qqPermissionListener`（`Shizuku.addRequestPermissionResultListener`，onCreate 注册 / onDestroy 移除）回调 `beginQqScan()`；未安装/未授权分别 Toast 引导
 - **远程执行**：`Shizuku.newProcess` 在 13.1.5 为 private → 反射调用；`exec` 走 `sh -c` 返回退出码 + stdout 文本，`readFile` 直接 `cat` 取字节，stderr 由 daemon 线程排空防管道写满死锁
 - **扫描**（对应桌面端 `adb_util` 路径发现，改为手机获取自身缓存）：候选根 = `/storage/emulated/0`、`/sdcard`、`/storage/*` 外置卷 × 后缀（`QQ_Favorite` 桌面同款 / `chatpic` 含 chatraw·chatimg·chatthumb / `files/tencent/MicroMsg/.emotionsm`）；单条命令 `for d in …; [ -d "$d" ] && readlink -f | sort -u` 归一去重，逐根 `find -type f` + `stat -c %s` 输出「size<TAB>path」行解析（跳过 stat 失败、相对路径、`.nomedia` 与 `SKIP_EXT` 非图片扩展名；无扩展名/未知扩展名保留交魔数判定）；候选与根经 `shellQuote` 单引号包裹防注入，结果按根 + 路径排序去重
-- **可视化选择界面**（`dialog_qq_import.xml`，仿桌面端添加分组双栏弹窗）：顶部搜索框（命中文件名时右栏跨目录过滤，标签用 `displayLabel` 带相对路径）；左栏目录列表（`dirLabel` 根相对路径 + 总数/已选数，`simple_list_item_activated_1` 单选高亮），右栏文件多选列表（`fileNameLabel` 文件名 + 体积，`simple_list_item_multiple_choice`，跨目录勾选状态按 path 集合持久）；右栏头「全选/清空」一键切换全部文件 + 「（已选 n）」计数；「导入」→ `importSelected`（逐文件 >20MiB 跳过计入 rejected → `MemeImporter.importBytes` 去重/上限/魔数/隐写全链路）；「转存到…」→ 系统 `ACTION_OPEN_DOCUMENT_TREE` 每次让用户指定目录（不持久化授权）→ `exportSelected`（单文件 ≤64MiB 整读 → `exportName` 魔数补正扩展名→ `contentResolver.openOutputStream` 写入）
+- **可视化选择界面**（`dialog_qq_import.xml`）：顶部搜索、左栏目录、右栏文件多选（跨目录勾选按 path 持久）、全选/清空与已选计数；「导入」逐文件走 `MemeImporter.importBytes` 全链路；「转存到…」经 `ACTION_OPEN_DOCUMENT_TREE` 指定目录，`exportName` 魔数补正扩展名后写入
 - **进度**：两路均复用共享 `SyncProgressDialog`（`report` 累计字节，`syncExecutor` 后台执行），完成 Toast 汇总（导入复用 `import_done`/`import_rejected`/`import_errors`，转存 `qq_export_done`）；单测 `QqCacheImporterTest`（18 例）
 
 ### 缓存扫描（CacheScanner.kt）
@@ -131,8 +133,9 @@ Android/data/com.ohmymeme.app/
 - **`.nomedia` 标记**（`StoragePaths.applyGalleryVisibility`）：启动（MainActivity executor）、改存储位置（`applyStorageTree`）、恢复备份（重载配置后，`forceRescan=true`）、向导选目录、重置配置后调用；`configRoot`/`dataDir` 真实目录始终写入；自定义 SAF 目录按 `hide_from_gallery`（设置页「在系统相册中隐藏表情缓存」，默认开，默认位置下开关禁用）在**树根**与 `cache`/`thumbnails` 创建或删除 `.nomedia`（树根隐藏整棵目录，子目录兜底顶级目录被忽略的情况），关闭前弹确认；`synchronized` 串行化，标记变化才重扫：隐藏时按目录重扫更新子树，恢复可见时按图片文件重编入；返回标记操作是否全部成功，设置页失败时 Toast `hide_gallery_apply_failed`；`resolveTreeUriPath` 只接受 `com.android.externalstorage.documents`，canonical 校验在卷内并支持卷 UUID→`StorageVolume.directory`（API 30+），防伪造文档 ID 越界；`.nomedia` 不入库、不进备份，云端 push/pull、LAN push、缩略图补传以 DB 驱动故不会上传，`remove_local`/`deleteAllLocal` 亦不触碰
 
 ### 缩略图（Thumbnailer.kt）
+- 质量读 `thumbnail_quality`（默认 85，40–100 钳制）；质量变化时 `resetAll` 清空缩略图与内存缓存，随后后台预热/云端预取重建
 - 命名 `thumbnails/{sha256}.webp`（64 位哈希优先，缺失回退 `id_{id}.webp`），与桌面端/云端共用同一文件；旧 `{id}_{size}.png` 由启动迁移清理
-- `getThumbBitmap(context, meme, size)`：命中即解码；否则 `decodeFit` 按最长边等比缩到 150（不放大）编码 WebP q85，`writeBytesAtomic` 落盘；同一键加锁防并发重写
+- `getThumbBitmap(context, meme, size)`：命中即解码；否则 `decodeFit` 按最长边等比缩到 150（不放大）按 `thumbnail_quality` 编码 WebP，`writeBytesAtomic` 落盘；同一键加锁防并发重写
 - `findMemeFile` 先查缓存根再递归遍历，命中结果按缓存目录缓存（切换存储自动失效），对应桌面端 `_find_meme_file`
 - 云端辅助：`cloudThumbBitmap` 读 `{sha}.webp`；`thumbBytes` 优先复用已生成缩略图（补传不再重解原图）；`isAnimated` GIF 按扩展名、WebP 读文件头
 
@@ -259,8 +262,8 @@ Android/data/com.ohmymeme.app/
 - **角色**：安卓端仅客户端，连接桌面端 `lan.py` 服务（UDP 发现 + TCP 握手 + AES-GCM 会话），协议逐字节对齐
 - **UDP 发现**：`discover(context, port)` 广播 `{"t":"discover"}` 到 255.255.255.255:port，收集 1.5s 内 `{"t":"hello","name","os","ver","need_secret"}` 应答去重返回 `LanPeer` 列表
 - **IP:端口 直连**：设置页新增直连输入框 + 「直连」按钮（`connectDirect`），解析 `IP:端口` 构造 `LanPeer` 直接走 `doConnect`（复用 `LanClient.connect`，跳过 UDP 扫描），状态显示「已连接 IP（直连）」
-- **USB 直连**：设置页「USB 连接」按钮（`connectUsb`）先读 `Settings.Global` 的 `adb_enabled`（无需权限，读失败按已开启处理）——未开 USB 调试时弹对话框（`lan_usb_adb_*`）提示，点「去设置」置 `usbPending=true` 并以 intent action `android.settings.APPLICATION_DEVELOPMENT_SETTINGS` 跳转系统开发者选项页，`onResume` 见 `usbPending` 自动重走 `connectUsb`（已开启则直接连接，形成「跳转→开启→返回自动连」闭环）；已开启则读 `et_lan_port`（默认 `LanClient.DEFAULT_PORT`）构造 `127.0.0.1:port` 回填直连框并 `doConnect`，跳过 UDP 扫描；电脑端 `lan.py` 仅 USB 模式绑 `127.0.0.1` 回环并经 ADB `reverse` 端口转发把手机流量引到本机，故协议零改动、无需同一局域网；连接前 Toast `lan_usb_hint` 提示先在电脑端开启「USB 互联」并授权 USB 调试
-- **扫码直连**：设置页「扫码连接」按钮（`btn_lan_qr`）经 `com.journeyapps:zxing-android-embedded` 的 `ScanContract`（`qrScanLauncher = registerForActivityResult(ScanContract())`）调起相机，`ScanOptions` 限定 QR 码 + 提示文案 `lan_qr_prompt`；**固定竖屏**：manifest 覆盖库内 `com.journeyapps.barcodescanner.CaptureActivity` 为 `screenOrientation="portrait"`（库默认 `fullSensor`，必须 `tools:replace="android:screenOrientation"`），且 `ScanOptions.setOrientationLocked(true)` 不让 CaptureActivity 解锁方向；`handleLanQr` 解析电脑端生成的 JSON（`{v,app:"ohmymeme",ip,port,secret}`），校验 `app` 与端口范围后回填直连输入框与密钥框（**电脑端设了互联密钥时自动填入**，Toast `lan_qr_secret_filled`）并直接 `doConnect`（免 UDP 发现），无效内容 Toast `lan_qr_invalid`
+- **USB 直连**：设置页「USB 连接」按钮（`connectUsb`）先读 `Settings.Global` 的 `adb_enabled`；未开时弹对话框（`lan_usb_adb_*`），「去设置」置 `usbPending=true` 跳系统开发者选项，`onResume` 自动重连；已开启则构造 `127.0.0.1:port` 直连，跳过 UDP 扫描；电脑端仅 USB 模式绑回环并经 ADB `reverse` 转发，协议不变；连接前 Toast `lan_usb_hint`
+- **扫码直连**：设置页「扫码连接」按钮（`btn_lan_qr`）经 `com.journeyapps:zxing-android-embedded` 的 `ScanContract`（`qrScanLauncher = registerForActivityResult(ScanContract())`）调起相机，`ScanOptions` 限定 QR 码 + 提示文案 `lan_qr_prompt`；**固定竖屏**：manifest 覆盖 `CaptureActivity` 为 `portrait`（`tools:replace`），`ScanOptions.setOrientationLocked(true)`；`handleLanQr` 解析电脑端生成的 JSON（`{v,app:"ohmymeme",ip,port,secret}`），校验 `app` 与端口范围后回填直连输入框与密钥框并直接 `doConnect`，无效内容 Toast `lan_qr_invalid`
 - **TCP 握手**（对齐 `lan.py._handshake`）：有密钥时收 `challenge{nonce}` → 回 `proof{mac=HMAC-SHA256(secret,nonce)}` → `ok/no`（3 次）；无密钥直接收 `ok`，会话密钥 32 个零字节
 - **设备确认**（`connect` 内握手后）：客户端发 `device_info` 加密帧 `{cmd, name, model, os, ver}`（`Build.MODEL`/`MANUFACTURER`/`VERSION.RELEASE`/versionName），等待电脑端弹窗确认；`{ok:true, approved:true}` 才放行，`approved:false`/错误则 `LanError`，超时 `DEVICE_CONFIRM_TIMEOUT_MS`=60s；旧版电脑端回「未知命令」时提示升级；确认响应携带 `allow_secret_config` bool 存入 `LanConnection.allowSecretConfig`
 - **会话密钥**：`PBKDF2WithHmacSHA256(secret, salt="ohmy-meme-lan", 100000, 32)`（`deriveKey`）；无密钥返回零字节数组
@@ -323,7 +326,7 @@ Android/data/com.ohmymeme.app/
 - 日志导出：设置页 `ACTION_CREATE_DOCUMENT` 选保存位置，后台 logcat `--pid` 写入文本文件
 - 顶部快捷同步：主界面标题栏「更多」菜单提供上传/下载，一键 push/pull
 - 同步进度/完成弹窗：`quickSync` 走独立 `syncExecutor`（不占共享 executor，避免大文件同步卡 UI）；按 `show_upload_progress`/`show_download_progress` 显示 `dialog_sync_progress`（进度条/百分比/速度/当前文件/「后台运行」按钮），`show_upload_done`/`show_download_done` 控制 `dialog_sync_done` 完成弹窗；后台运行后仅 Toast 摘要；进度对话框抽为共享组件 `SyncProgressUi.kt`（`SyncProgressDialog.show(activity, title)`/`progress`/`dismiss()`/`showDone()`，字节制百分比封顶 99、未知总量回退文件数），主界面 `quickSync`、设置页云端同步（`runCloudSync`）与局域网传输（`lanOp`/`configOp`/`runKeyOp`）共用；LAN 进度对话框不接 `show_*_progress` 开关（总是显示）
-- 修改存储位置：设置页 `ACTION_OPEN_DOCUMENT_TREE` 选新目录，`persistDataTree` 校验后弹窗询问是否转移；SAF 全量支持（`StorFile` 经 content URI 读写 cache/thumbnails，`memes.db` 留在真实路径），只转移 cache/thumbnails 两个子目录，config.json 保持不变
+- 修改存储位置：设置页 `ACTION_OPEN_DOCUMENT_TREE` 选新目录，`persistDataTree` 校验后询问是否转移；`StorageMigrator` 支持默认外部↔内部存储迁移（迁移后 setResult(RESULT_OK) 并重建 .nomedia，SAF 模式禁用）
 - 隐写 GIF 解码导入（STG3 检测 + 7 种模式还原，fixture 单测逐字节对齐 Pillow）
 - 小分组（子分组）创建与顶栏嵌套胶囊展示（1 层限制，长按分组胶囊新建 + 「加入小分组」）
 - 分组管理：长按分组胶囊重命名/删除（成员移回上层），最近使用分组「清空最近使用」

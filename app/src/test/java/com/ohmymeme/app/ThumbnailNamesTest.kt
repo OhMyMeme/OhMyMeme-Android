@@ -39,6 +39,15 @@ class ThumbnailNamesTest {
     }
 
     @Test
+    fun qualityIsClampedToSupportedRange() {
+        assertEquals(40, Thumbnailer.clampQuality(0))
+        assertEquals(40, Thumbnailer.clampQuality(39))
+        assertEquals(85, Thumbnailer.clampQuality(85))
+        assertEquals(100, Thumbnailer.clampQuality(100))
+        assertEquals(100, Thumbnailer.clampQuality(101))
+    }
+
+    @Test
     fun legacyPngNamesAreRecognized() {
         assertTrue(Thumbnailer.isLegacyThumbName("12_150.png"))
         assertTrue(Thumbnailer.isLegacyThumbName("12_300.png"))

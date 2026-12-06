@@ -279,6 +279,28 @@ object StoragePaths {
         return File(dataDir(context), "memes.db")
     }
 
+    /** 应用默认外部目录（Android/data/com.ohmymeme.app/files） */
+    fun defaultExternalDir(context: Context): File =
+        context.getExternalFilesDir(null) ?: context.filesDir
+
+    /** 应用内部目录（/data/data/com.ohmymeme.app/files） */
+    fun internalDir(context: Context): File = context.filesDir
+
+    fun isInternalDataDir(context: Context): Boolean =
+        !useSaf(context) && samePath(dataDir(context), internalDir(context))
+
+    fun isExternalDataDir(context: Context): Boolean =
+        !useSaf(context) && samePath(dataDir(context), defaultExternalDir(context))
+
+    /** 自定义 SAF 目录下不支持内外存储互转（需先切回默认位置） */
+    fun canMigrateInternalExternal(context: Context): Boolean = !useSaf(context)
+
+    private fun samePath(a: File, b: File): Boolean = try {
+        a.canonicalFile == b.canonicalFile
+    } catch (e: Exception) {
+        a.absolutePath == b.absolutePath
+    }
+
     /** 设置页展示：SAF 树解析为真实路径（仅展示），解析失败显示 URI */
     fun describeDataLocation(context: Context): String {
         val tree = dataTreeUri(context)
