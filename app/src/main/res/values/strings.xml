@@ -297,6 +297,7 @@
     <string name="storage_migrate_failed">迁移失败：%1$s</string>
     <string name="storage_migrate_unsupported">自定义目录模式暂不支持内部/外部存储互转</string>
     <string name="storage_migrate_busy">已有迁移正在进行，请稍候</string>
+    <string name="storage_migrating_wait">正在迁移存储位置，完成后会自动刷新，请稍候…</string>
     <string name="storage_migrate_sync_active">云端同步进行中，请完成后再迁移存储位置</string>
     <string name="thumbnail_quality_reset_failed">部分旧缩略图未能删除，请检查存储权限后重试</string>
     <string name="thumbnail_quality_rebuilt">已清除旧缩略图，正在按 %1$d 质量重新生成</string>

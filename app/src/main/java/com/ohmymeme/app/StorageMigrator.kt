@@ -22,6 +22,8 @@ object StorageMigrator {
     @Volatile
     private var migrating = false
 
+    private var syncCount = 0
+
     data class Result(val ok: Boolean, val target: File?, val error: String?)
 
     private data class Entry(val source: File, val relative: String, val size: Long)
@@ -43,8 +45,24 @@ object StorageMigrator {
         }
     }
 
-    private fun begin(): Boolean = synchronized(gate) {
+    /** 云同步/LAN 传输占用存储；迁移期间禁止开始，同步期间禁止迁移 */
+    fun beginSync(): Boolean = synchronized(gate) {
         if (migrating) {
+            false
+        } else {
+            syncCount++
+            true
+        }
+    }
+
+    fun endSync() {
+        synchronized(gate) {
+            if (syncCount > 0) syncCount--
+        }
+    }
+
+    private fun begin(): Boolean = synchronized(gate) {
+        if (migrating || syncCount > 0) {
             false
         } else {
             migrating = true
@@ -168,13 +186,34 @@ object StorageMigrator {
                 } catch (close: Exception) {
                     android.util.Log.w(TAG, "close failed db failed: $close")
                 }
-                StoragePaths.setDataDir(context, source)
+                if (!StoragePaths.setDataDir(context, source)) {
+                    // 路径回退失败时保留 staging/备份与两端数据，不再删除或重开
+                    return Result(
+                        false,
+                        dest,
+                        "restore data dir failed; data kept at ${dest.absolutePath}" +
+                            (backup?.let { " and ${it.absolutePath}" } ?: "")
+                    )
+                }
             }
             if (promoted) {
                 deleteTargetEntries(dest)
             }
-            if (targetBackedUp) {
-                restoreBackup(backup, dest)
+            val backupHasData = backup?.exists() == true &&
+                (backup.listFiles()?.isNotEmpty() == true)
+            if (targetBackedUp || backupHasData) {
+                if (!restoreBackup(backup, dest)) {
+                    try {
+                        MemeDb.get(context, true)
+                    } catch (reopen: Exception) {
+                        android.util.Log.w(TAG, "reopen source db failed: $reopen")
+                    }
+                    return Result(
+                        false,
+                        dest,
+                        "restore target failed; backup kept at ${backup?.absolutePath}"
+                    )
+                }
             }
             staging?.deleteRecursively()
             backup?.deleteRecursively()
@@ -234,11 +273,13 @@ object StorageMigrator {
         }
     }
 
-    private fun restoreBackup(backup: File?, target: File) {
-        if (backup == null || !backup.exists()) return
-        if (!moveEntries(backup, target)) {
+    private fun restoreBackup(backup: File?, target: File): Boolean {
+        if (backup == null || !backup.exists()) return true
+        val ok = moveEntries(backup, target)
+        if (!ok) {
             android.util.Log.w(TAG, "restore target backup failed")
         }
+        return ok
     }
 
     private fun deleteSource(source: File, entries: List<Entry>) {

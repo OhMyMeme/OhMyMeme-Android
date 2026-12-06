@@ -284,10 +284,20 @@ class SettingsActivity : AppCompatActivity() {
     private fun setupButtons() {
         findViewById<View>(R.id.btn_save).setOnClickListener { saveConfig() }
         findViewById<View>(R.id.btn_reset).setOnClickListener {
+            val oldQuality = Thumbnailer.clampQuality(
+                ConfigStore.getInt(this, "thumbnail_quality", Thumbnailer.DEFAULT_QUALITY)
+            )
+            val oldPending = ConfigStore.getBoolean(this, "thumbnail_quality_pending", false)
             ConfigStore.reset(this)
             ConfigStore.reload(this)
             loadConfig()
             applyGalleryVisibilityAsync()
+            val newQuality = Thumbnailer.clampQuality(
+                ConfigStore.getInt(this, "thumbnail_quality", Thumbnailer.DEFAULT_QUALITY)
+            )
+            if (oldQuality != newQuality || oldPending) {
+                rebuildThumbnails(newQuality)
+            }
             toast(getString(R.string.config_reset))
         }
         findViewById<TextView>(R.id.btn_test_connection).setOnClickListener { testConnection() }
@@ -1260,7 +1270,9 @@ class SettingsActivity : AppCompatActivity() {
         val oldQuality = Thumbnailer.clampQuality(
             ConfigStore.getInt(this, "thumbnail_quality", Thumbnailer.DEFAULT_QUALITY)
         )
+        val oldPending = ConfigStore.getBoolean(this, "thumbnail_quality_pending", false)
         val newQuality = Thumbnailer.clampQuality(findViewById<SeekBar>(R.id.sb_thumb_quality).progress)
+        val needsRebuild = oldQuality != newQuality || oldPending
         val newType = syncTypes[findViewById<Spinner>(R.id.sp_sync_type).selectedItemPosition]
         val newCloudDirect = findViewById<SwitchMaterial>(R.id.sw_cloud_direct).isChecked
         val newHideGallery = findViewById<SwitchMaterial>(R.id.sw_hide_gallery).isChecked
@@ -1269,6 +1281,7 @@ class SettingsActivity : AppCompatActivity() {
         ConfigStore.set(this, "record_recent_use", findViewById<SwitchMaterial>(R.id.sw_record_recent).isChecked)
         ConfigStore.set(this, "hide_from_gallery", newHideGallery)
         ConfigStore.set(this, "thumbnail_quality", newQuality)
+        ConfigStore.set(this, "thumbnail_quality_pending", needsRebuild)
         ConfigStore.set(this, "copy_resize_mode", findViewById<Spinner>(R.id.sp_copy_mode).selectedItemPosition)
         ConfigStore.set(this, "copy_avoid_webp", findViewById<SwitchMaterial>(R.id.sw_copy_avoid_webp).isChecked)
         ConfigStore.set(this, "sync_auto_fetch_index", findViewById<SwitchMaterial>(R.id.sw_sync_fetch).isChecked)
@@ -1325,7 +1338,7 @@ class SettingsActivity : AppCompatActivity() {
         if (oldHideGallery != newHideGallery) {
             applyGalleryVisibilityAsync()
         }
-        if (oldQuality != newQuality) {
+        if (needsRebuild) {
             rebuildThumbnails(newQuality)
         }
         android.util.Log.d(TAG, "saveConfig done")
@@ -1335,7 +1348,10 @@ class SettingsActivity : AppCompatActivity() {
     private fun rebuildThumbnails(quality: Int) {
         toast(getString(R.string.thumbnail_quality_rebuilt, quality))
         Thread {
+            var resetOk = false
             try {
+                ConfigStore.set(applicationContext, "thumbnail_quality_pending", true)
+                ConfigStore.save(applicationContext)
                 val reset = Thumbnailer.resetAll(applicationContext)
                 if (reset.failed > 0) {
                     runOnUiThread {
@@ -1345,6 +1361,9 @@ class SettingsActivity : AppCompatActivity() {
                     }
                     return@Thread
                 }
+                resetOk = true
+                ConfigStore.set(applicationContext, "thumbnail_quality_pending", false)
+                ConfigStore.save(applicationContext)
                 ThumbLoader.clear()
                 ThumbLoader.warmUp(applicationContext)
                 val cfg = ConfigStore.get(applicationContext)
@@ -1353,6 +1372,11 @@ class SettingsActivity : AppCompatActivity() {
                 }
             } catch (e: Exception) {
                 android.util.Log.w(TAG, "rebuild thumbs failed: $e")
+            } finally {
+                if (!resetOk) {
+                    ConfigStore.set(applicationContext, "thumbnail_quality_pending", true)
+                    ConfigStore.save(applicationContext)
+                }
             }
         }.start()
     }

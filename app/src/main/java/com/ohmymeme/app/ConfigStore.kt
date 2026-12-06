@@ -26,6 +26,7 @@ object ConfigStore {
         "cache_max_size_mb" to 500,
         "thumbnail_size" to 150,
         "thumbnail_quality" to 85,
+        "thumbnail_quality_pending" to false,
         "sync_auto_fetch_index" to false,
         "sync_auto_sync" to false,
         "sync_type" to "",

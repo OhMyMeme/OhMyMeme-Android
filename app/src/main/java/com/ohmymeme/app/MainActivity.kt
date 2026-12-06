@@ -75,6 +75,19 @@ class MainActivity : AppCompatActivity() {
     private val searchHandler = Handler(Looper.getMainLooper())
     private val searchReload = Runnable { reloadData() }
     private val warmUpHandler = Handler(Looper.getMainLooper())
+    private val migrationWaitHandler = Handler(Looper.getMainLooper())
+    private var migrationWaitDialog: AlertDialog? = null
+    private val migrationWaitPoll = object : Runnable {
+        override fun run() {
+            if (!StorageMigrator.isMigrating()) {
+                migrationWaitDialog?.dismiss()
+                migrationWaitDialog = null
+                reloadData()
+                return
+            }
+            migrationWaitHandler.postDelayed(this, 500)
+        }
+    }
     /** 上次渲染网格时的视图标识，相同则说明只是数据刷新，需要保持滚动位置 */
     private var renderedViewKey: String? = null
     /** 侧栏收起期间记录过最近使用，展开时需补刷一次计数 */
@@ -573,12 +586,34 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun showMigrationWait() {
+        if (migrationWaitDialog != null) return
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.storage_migrate_title)
+            .setMessage(R.string.storage_migrating_wait)
+            .setCancelable(false)
+            .create()
+        migrationWaitDialog = dialog
+        dialog.show()
+        migrationWaitHandler.postDelayed(migrationWaitPoll, 500)
+    }
+
+    private fun dismissMigrationWait() {
+        migrationWaitHandler.removeCallbacks(migrationWaitPoll)
+        migrationWaitDialog?.dismiss()
+        migrationWaitDialog = null
+    }
+
     override fun onResume() {
         super.onResume()
         syncTransferHandler.postDelayed(syncTransferPolling, 600)
+        if (StorageMigrator.isMigrating()) showMigrationWait() else dismissMigrationWait()
     }
 
     override fun onStop() {
+        migrationWaitHandler.removeCallbacks(migrationWaitPoll)
+        migrationWaitDialog?.dismiss()
+        migrationWaitDialog = null
         syncTransferHandler.removeCallbacks(syncTransferPolling)
         if (::syncTransferWrap.isInitialized) {
             syncTransferWrap.visibility = View.GONE

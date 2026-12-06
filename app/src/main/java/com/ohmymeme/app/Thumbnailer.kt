@@ -40,6 +40,7 @@ object Thumbnailer {
     /** 删除发生时递增，正在生成的任务据此放弃落盘，避免删除后又被写回 */
     @Volatile
     private var deleteEpoch = 0L
+    private val commitLock = Any()
 
     /** 缩略图键：有内容哈希用哈希（与桌面端/云端一致），否则退回稳定 id */
     fun thumbKey(meme: Meme): String {
@@ -66,11 +67,15 @@ object Thumbnailer {
             val source = findMemeFile(context, meme.filename) ?: return null
             val bitmap = decodeFit(source, size) ?: return null
             val bytes = encodeWebp(bitmap, qualityOf(context))
-            if (bytes != null && epoch == deleteEpoch) {
-                try {
-                    dir.createFile(name, "image/webp").writeBytesAtomic(bytes)
-                } catch (e: Exception) {
-                    android.util.Log.w(TAG, "write thumb failed for ${meme.filename}: $e")
+            if (bytes != null) {
+                synchronized(commitLock) {
+                    if (epoch == deleteEpoch) {
+                        try {
+                            dir.createFile(name, "image/webp").writeBytesAtomic(bytes)
+                        } catch (e: Exception) {
+                            android.util.Log.w(TAG, "write thumb failed for ${meme.filename}: $e")
+                        }
+                    }
                 }
             }
             android.util.Log.d(TAG, "generated thumb for ${meme.filename}")
@@ -122,7 +127,7 @@ object Thumbnailer {
         keepHashes: Set<String> = emptySet()
     ): Int {
         if (memes.isEmpty()) return 0
-        deleteEpoch++
+        synchronized(commitLock) { deleteEpoch++ }
         val dir = StoragePaths.thumbnailDir(context)
         val ids = memes.mapTo(HashSet()) { it.id }
         val names = memes.mapTo(HashSet()) { thumbFileName(it) }
@@ -163,16 +168,22 @@ object Thumbnailer {
      * 保留 `.nomedia` 标记；由调用方随后触发预热或云端预取。
      */
     fun resetAll(context: Context): ResetResult {
-        deleteEpoch++
+        synchronized(commitLock) { deleteEpoch++ }
         var removed = 0
         var failed = 0
         try {
             StoragePaths.thumbnailDir(context).listFiles().forEach { f ->
                 if (f.isDirectory) return@forEach
                 if (f.name == ".nomedia") return@forEach
+                // K.webp.tmp 与 K.webp 都映射到生成端键 K
+                val key = f.name.removeSuffix(".tmp").substringBeforeLast('.')
                 // 与生成端共用键锁：等待在途写入结束后再删除，避免旧质量文件落盘
-                synchronized(lockFor(f.name.substringBeforeLast('.'))) {
-                    if (f.delete()) removed++ else failed++
+                synchronized(lockFor(key)) {
+                    when {
+                        !f.exists -> Unit
+                        f.delete() -> removed++
+                        else -> failed++
+                    }
                 }
             }
         } catch (e: Exception) {

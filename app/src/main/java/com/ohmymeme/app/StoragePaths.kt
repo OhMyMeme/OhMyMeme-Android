@@ -1,5 +1,6 @@
 package com.ohmymeme.app
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.media.MediaScannerConnection
@@ -92,11 +93,19 @@ object StoragePaths {
     }
 
     /** 同步落盘（commit）后再更新缓存，供迁移在删除源数据前确认新路径已持久化 */
+    @SuppressLint("ApplySharedPref", "UseKtx")
     fun setDataDir(context: Context, dir: File): Boolean {
         dir.mkdirs()
-        val saved = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putString(KEY_DATA_DIR, dir.absolutePath).commit()
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val previous = prefs.getString(KEY_DATA_DIR, null)
+        val saved = prefs.edit().putString(KEY_DATA_DIR, dir.absolutePath).commit()
         if (!saved) {
+            // commit 失败时内存值已变为目标路径，写回旧值保持与 dataDirCache 一致
+            if (previous == null) {
+                prefs.edit().remove(KEY_DATA_DIR).commit()
+            } else {
+                prefs.edit().putString(KEY_DATA_DIR, previous).commit()
+            }
             android.util.Log.w(TAG, "setDataDir commit failed: ${dir.absolutePath}")
             return false
         }

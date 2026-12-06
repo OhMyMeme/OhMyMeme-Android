@@ -3,6 +3,7 @@ package com.ohmymeme.app
 import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import android.os.Looper
 import java.text.Collator
 import java.util.Locale
 
@@ -77,7 +78,10 @@ class MemeDb(context: Context) {
         private var instance: MemeDb? = null
 
         fun get(context: Context, skipMigrationGate: Boolean = false): MemeDb {
-            if (!skipMigrationGate) StorageMigrator.awaitIdle()
+            // 后台线程等待迁移结束，避免复制/切换期间打开旧库；主线程不阻塞（由迁移遮罩禁用操作）
+            if (!skipMigrationGate && Looper.myLooper() != Looper.getMainLooper()) {
+                StorageMigrator.awaitIdle()
+            }
             return instance ?: synchronized(this) {
                 instance ?: MemeDb(context.applicationContext).also { instance = it }
             }
