@@ -55,7 +55,7 @@ app/src/main/
     GifStego.kt         # STG3 隐写检测 + 7 模式解码 + encode 写入（FULL/LZMA/WebP 候选）+ 自研 PNG 编码
     AndroidGifDecoder.kt# 设备端 WebP→RGBA（反预乘 alpha）
     Thumbnailer.kt      # 缩略图生成 {sha256}.webp（等比、原子写、质量可配）
-    StorageMigrator.kt  # 默认外部目录 ↔ 内部存储迁移（数据库/清单/cache/thumbnails，失败回滚）
+    StorageMigrator.kt  # 默认外部目录 ↔ 内部存储迁移（数据库/清单/cache/thumbnails，失败时尽力回滚并保留备份）
     MemeCopyProcessor.kt# 复制处理：分享前按 copy_resize_mode 仅改后缀为 GIF（默认）/ 缩放 WebP / 转 GIF / 转隐写 GIF；copy_avoid_webp 开关走 avoidWebp（静态 WebP→PNG/JPG，动图回退原图）
     WebpAnim.kt         # 动画 WebP 解析（RIFF/VP8X/ANIM/ANMF 子块）+ 帧包装，供 WebP→GIF
     BackupManager.kt    # 设置页 ZIP 备份/恢复（db+config+cache+thumbnails，staging 校验防路径穿越）
