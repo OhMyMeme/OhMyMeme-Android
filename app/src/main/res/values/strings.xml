@@ -119,7 +119,7 @@
     <string name="back">返回</string>
     <string name="search_section">搜索</string>
     <string name="settings_auto_paste_clipboard">打开应用时自动粘贴剪贴板文本到搜索框</string>
-    <string name="settings_auto_paste_clipboard_hint">仅在应用启动时读取一次剪贴板中的纯文本，不会保存或上传；Android 12 及以上读取时系统会显示剪贴板访问提示。</string>
+    <string name="settings_auto_paste_clipboard_hint">默认关闭。开启后仅在应用启动时读取一次剪贴板纯文本（超过 500 字忽略），不会保存或上传；Android 12 及以上读取时系统会显示剪贴板访问提示。</string>
     <string name="gif_section">动图</string>
     <string name="gif_auto_play">动图自动播放</string>
 

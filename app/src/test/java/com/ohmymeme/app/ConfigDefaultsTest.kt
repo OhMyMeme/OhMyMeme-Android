@@ -31,6 +31,11 @@ class ConfigDefaultsTest {
     }
 
     @Test
+    fun clipboardAutoPasteDisabledByDefault() {
+        assertEquals(false, ConfigStore.DEFAULTS["auto_paste_clipboard"])
+    }
+
+    @Test
     fun gifSuffixKeepsStem() {
         assertEquals("a.gif", MemeCopyProcessor.gifSuffixName("a.png"))
         assertEquals("a.b.gif", MemeCopyProcessor.gifSuffixName("a.b.webp"))

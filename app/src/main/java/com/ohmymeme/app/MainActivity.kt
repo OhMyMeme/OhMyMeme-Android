@@ -128,6 +128,7 @@ class MainActivity : AppCompatActivity() {
         private const val SIDEBAR_ANIM_MS = 180L
         private const val SEARCH_DEBOUNCE_MS = 250L
         private const val WARM_UP_DELAY_MS = 1500L
+        private const val MAX_AUTO_PASTE_CHARS = 500
         // 与桌面端 #sidebar 的 width 过渡曲线一致（cubic-bezier(0.2, 0.8, 0.2, 1)）
         private val SIDEBAR_INTERPOLATOR = PathInterpolator(0.2f, 0.8f, 0.2f, 1f)
         private val SORT_MODES = setOf("manifest", "manifest_desc", "name_asc", "name_desc")
@@ -215,11 +216,11 @@ class MainActivity : AppCompatActivity() {
 
     /** 启动时把剪贴板纯文本填入搜索框；Android 10+ 需在窗口获得焦点后读取 */
     private fun pasteClipboardToSearch() {
-        if (!ConfigStore.get(this).optBoolean("auto_paste_clipboard", true)) return
+        if (!ConfigStore.get(this).optBoolean("auto_paste_clipboard", false)) return
         val search = findViewById<EditText>(R.id.et_search)
         if (search.text.isNotEmpty()) return
         val text = clipboardText()?.trim().orEmpty()
-        if (text.isEmpty()) return
+        if (text.isEmpty() || text.length > MAX_AUTO_PASTE_CHARS) return
         search.setText(text)
         search.setSelection(text.length)
     }
@@ -1339,7 +1340,7 @@ class MainActivity : AppCompatActivity() {
                     limit = 10000
                 )
                 collectionId == COLLECTION_RECENT -> {
-                    val recent = db.getRecent(10000)
+                    val recent = db.getRecent(10000, keyword)
                     if (tags.isEmpty()) recent
                     else recent.filter { db.memeIdsWithAllTags(tags).contains(it.id) }
                 }
@@ -1360,7 +1361,7 @@ class MainActivity : AppCompatActivity() {
                     limit = 10000
                 )
             }
-            android.util.Log.d(TAG, "reloadData got ${memes.size} memes keyword='$keyword'")
+            android.util.Log.d(TAG, "reloadData got ${memes.size} memes keywordLength=${keyword.length}")
             var display = memes
             val cloudDirect = ConfigStore.get(this).optBoolean("cloud_direct", true)
             if (cloudDirect && keyword.isEmpty() && tags.isEmpty() && collectionId == null) {

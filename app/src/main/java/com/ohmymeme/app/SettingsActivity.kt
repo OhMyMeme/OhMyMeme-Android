@@ -170,7 +170,7 @@ class SettingsActivity : AppCompatActivity() {
     private fun loadConfig() {
         val cfg = ConfigStore.get(this)
         findViewById<SwitchMaterial>(R.id.sw_auto_paste_clipboard).isChecked =
-            cfg.optBoolean("auto_paste_clipboard", true)
+            cfg.optBoolean("auto_paste_clipboard", false)
         findViewById<SwitchMaterial>(R.id.sw_gif).isChecked = cfg.optBoolean("auto_play_gif", true)
         val quality = Thumbnailer.clampQuality(
             cfg.optInt("thumbnail_quality", Thumbnailer.DEFAULT_QUALITY)
