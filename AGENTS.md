@@ -203,6 +203,7 @@ Android/data/com.ohmymeme.app/
 - `MemeGridAdapter` 持有可变 `items`，`move(from,to)` 用 `notifyItemMoved`，`currentIds()` 供落库取序
 
 ### 列表排序切换（MainActivity.kt）
+- 搜索框右侧清空按钮 `btn_search_clear` 随输入内容显隐，点击 `search.text.clear()`；图标 `ic_search_clear.xml` 为两根垂直细线整体旋转 45° 的 vector（等价 SVG 路径），`et_search` 预留 40dp end padding 防文字与按钮重叠
 - 搜索框左侧两段式按钮（`sort_order_wrap`：`btn_sort_manifest` ImageView + `btn_sort_name` TextView，中间 1dp 分隔线），点击各半块独立切换
 - 四种模式（`SORT_MODES`）：`manifest` / `manifest_desc` / `name_asc` / `name_desc`，存配置键 `sort_mode`（`ConfigStore.DEFAULTS` 默认 `manifest`），启动 `setupSortOrder` 回填并 `updateSortOrderUi` 上色（未激活透明、正序 accent、反向 primary_strong，`applySortHalf` 用 `GradientDrawable.setCornerRadii` 拼两段圆角）
 - `applySortOrder(rows, collectionId)` 在 `reloadData` 的展示列表上排序（本地+云混合行都参与）：名称模式用 `NameSorter.compare`（对齐桌面端 `_name_sort_key`，数字感知+拼音）；manifest 模式经 `manifestOrderSource` 取顺序源——正数分组走 `CloudSync.cloudCollectionOrder`（分组子树序），否则 `CloudSync.manifestOrderCached`（云清单缓存），云清单不可用回退 `MemeDb.getAll` 本地默认序
@@ -316,6 +317,7 @@ Android/data/com.ohmymeme.app/
 - 缓存扫描、SAF 导入（20MiB/2560px 上限，ImportOutcome/ImportResult 汇总）、缩略图生成
 - 主界面下拉刷新：`activity_main.xml` 的 `swipe_refresh`（SwipeRefreshLayout）包住网格 RecyclerView（空状态/整理底栏仍为兄弟层），`MainActivity.setupSwipeRefresh` 绑定监听 → `rescanCache(pullRefresh=true)` 复用缓存扫描 + `reloadData`，回主线程收起指示器；「更多」菜单已移除刷新项，仅保留上传/下载
 - 搜索（关键词实时，含**标签名**，对齐桌面端 `search_memes`）+ 标签行过滤（多选叠加，全含匹配）+ 空状态切换（插画 + 导入按钮）
+- 搜索框一键清空：有输入时右侧显示细线 X 图标按钮，点击清空关键词并触发列表刷新
 - 设置页保存/重置接真实配置
 - 首次设置向导（`SetupGuideActivity` 5 步：欢迎/存储/复制/云同步/完成，替换原首启 AlertDialog）
 - 版本更新检查（GitHub Releases API，列表路径跳过 draft/prerelease/nightly/beta/rc 只推正式版；24h TTL 启动自动检查）

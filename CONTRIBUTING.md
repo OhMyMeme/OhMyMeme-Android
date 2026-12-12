@@ -79,6 +79,9 @@
 | `UpdateChecker.kt` | 版本更新检查（GitHub Releases + 24h TTL + 镜像下载） |
 | `SetupGuideActivity.kt` | 首次设置向导（5 步） |
 | `QuickTileService.kt` | 控制中心快捷磁贴（TileService） |
+| `res/drawable/ic_search_clear.xml` | 搜索框一键清空图标（两根细线垂直相交并整体旋转 45° 的 vector drawable） |
+
+搜索框一键清空：`MainActivity.setupSearch` 控制 `btn_search_clear` 随输入内容显隐，点击清空关键词并触发原有防抖刷新。
 
 ## 存储布局（与桌面端对应）
 
