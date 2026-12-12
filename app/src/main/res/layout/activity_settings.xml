@@ -74,6 +74,7 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
+                    android:labelFor="@id/sw_auto_paste_clipboard"
                     android:text="@string/settings_auto_paste_clipboard"
                     android:textColor="@color/fg_secondary"
                     android:textSize="12.5sp" />

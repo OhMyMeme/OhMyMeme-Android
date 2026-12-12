@@ -220,7 +220,7 @@ class MainActivity : AppCompatActivity() {
         val search = findViewById<EditText>(R.id.et_search)
         if (search.text.isNotEmpty()) return
         val text = clipboardText()?.trim().orEmpty()
-        if (text.isEmpty() || text.length > MAX_AUTO_PASTE_CHARS) return
+        if (text.isEmpty() || text.codePointCount(0, text.length) > MAX_AUTO_PASTE_CHARS) return
         search.setText(text)
         search.setSelection(text.length)
     }
