@@ -5,6 +5,7 @@ import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.app.AlertDialog
 import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -59,6 +60,8 @@ class MainActivity : AppCompatActivity() {
     private val executor = Executors.newSingleThreadExecutor()
     private val syncExecutor = Executors.newSingleThreadExecutor()
     private var currentKeyword = ""
+    /** 启动后首次获得窗口焦点时读取一次剪贴板，之后（含从设置页返回）不再粘贴 */
+    private var pendingClipboardPaste = false
     private var activeCollectionId: Long? = null
     private val activeTags = mutableSetOf<String>()
     private val expandedSidebarIds = mutableSetOf<Long>()
@@ -175,6 +178,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
         onBackPressedDispatcher.addCallback(this, sidebarBackCallback)
         Shizuku.addRequestPermissionResultListener(qqPermissionListener)
+        pendingClipboardPaste = savedInstanceState == null && !StoragePaths.isFirstRun(this)
 
         setupLogo()
         setupTitleButtons()
@@ -200,6 +204,39 @@ class MainActivity : AppCompatActivity() {
         searchHandler.removeCallbacks(searchReload)
         warmUpHandler.removeCallbacksAndMessages(null)
         super.onDestroy()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus || !pendingClipboardPaste) return
+        pendingClipboardPaste = false
+        pasteClipboardToSearch()
+    }
+
+    /** 启动时把剪贴板纯文本填入搜索框；Android 10+ 需在窗口获得焦点后读取 */
+    private fun pasteClipboardToSearch() {
+        if (!ConfigStore.get(this).optBoolean("auto_paste_clipboard", true)) return
+        val search = findViewById<EditText>(R.id.et_search)
+        if (search.text.isNotEmpty()) return
+        val text = clipboardText()?.trim().orEmpty()
+        if (text.isEmpty()) return
+        search.setText(text)
+        search.setSelection(text.length)
+    }
+
+    private fun clipboardText(): String? {
+        return try {
+            val cm = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
+            val clip = cm.primaryClip ?: return null
+            for (i in 0 until clip.itemCount) {
+                val text = clip.getItemAt(i).text
+                if (!text.isNullOrBlank()) return text.toString()
+            }
+            null
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "clipboard read failed: $e")
+            null
+        }
     }
 
     /** 云端直接使用：先用缓存清单渲染云行，再后台刷新清单/预取缩略图/补传缩略图 */

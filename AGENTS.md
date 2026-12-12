@@ -98,7 +98,7 @@ Android/data/com.ohmymeme.app/
 - 单例：`MemeDb.get(context)`，用 `applicationContext` 防泄漏
 
 ### 配置（ConfigStore.kt）
-- `DEFAULTS` 逐字段照搬桌面端 `config.py`，另含安卓专有 `hide_from_gallery=true`（相册隐藏）与 `thumbnail_quality=85`（缩略图 WebP 质量，桌面端无此键，同步到电脑端时被忽略）；字段含 `s3_path`、`webdav_timeout`、`record_recent_use`、`s3_addressing_style="virtual"`、`s3_signature_version="s3"`、`copy_avoid_webp=false`、`copy_resize_mode=4`、`manifest_include_*`、`cloud_direct`、`cloud_thumb_auto_push`、`webdav_allow_insecure=false` 等
+- `DEFAULTS` 逐字段照搬桌面端 `config.py`，另含安卓专有 `hide_from_gallery=true`（相册隐藏）、`thumbnail_quality=85`（缩略图 WebP 质量）与 `auto_paste_clipboard=true`（启动自动粘贴剪贴板文本），桌面端无对应键，同步到电脑端时被忽略；字段含 `s3_path`、`webdav_timeout`、`record_recent_use`、`s3_addressing_style="virtual"`、`s3_signature_version="s3"`、`copy_avoid_webp=false`、`copy_resize_mode=4`、`manifest_include_*`、`cloud_direct`、`cloud_thumb_auto_push`、`webdav_allow_insecure=false` 等
 - `SECRET_KEYS` 6 个密钥字段（s3_access_key/s3_secret_key/r2_access_key_id/r2_secret_access_key/ftp_password/webdav_password）写入前加密、读取后解密
 - `load()` 在读取时对密钥字段先解密；`save()` 加密副本后写盘；损坏文件回退默认值；**首次运行文件不存在时自动落盘默认配置**
 - 与桌面端差异：桌面端 Fernet，安卓端用 Android Keystore（硬件背书），格式不互通但字段名一致
@@ -201,6 +201,9 @@ Android/data/com.ohmymeme.app/
 - `ItemTouchHelper` 的 `SortCallback.isLongPressDragEnabled()` 返回 false。仅手柄按下后拖动可调用 `startDrag`；主体长按发起拖拽
 - `clearView` 落库：`activeCollectionId > 0` 时 `reorderCollectionMembers(cid, ids)`，否则 `reorderMemes(ids)`，与桌面端 `reorder_collection_members`/`reorder_memes` 一致
 - `MemeGridAdapter` 持有可变 `items`，`move(from,to)` 用 `notifyItemMoved`，`currentIds()` 供落库取序
+
+### 搜索与剪贴板（MainActivity.kt）
+- 搜索框 `et_search` 输入 250ms 防抖后 `reloadData`，关键词同时匹配文件名与标签名；启动自动粘贴由 `pendingClipboardPaste` 控制：仅非首次运行且非 Activity 重建（`savedInstanceState == null`）时置位，`onWindowFocusChanged(true)` 消费一次（Android 10+ 需窗口聚焦后才允许读剪贴板），从 `ClipboardManager.primaryClip` 取首个非空纯文本，trim 后填入搜索框并把光标移到末尾，不主动弹键盘；`auto_paste_clipboard`（默认 true）关闭时完全不读取剪贴板，设置页「搜索」区块 `sw_auto_paste_clipboard` 双向接线
 
 ### 列表排序切换（MainActivity.kt）
 - 搜索框左侧两段式按钮（`sort_order_wrap`：`btn_sort_manifest` ImageView + `btn_sort_name` TextView，中间 1dp 分隔线），点击各半块独立切换
@@ -316,6 +319,7 @@ Android/data/com.ohmymeme.app/
 - 缓存扫描、SAF 导入（20MiB/2560px 上限，ImportOutcome/ImportResult 汇总）、缩略图生成
 - 主界面下拉刷新：`activity_main.xml` 的 `swipe_refresh`（SwipeRefreshLayout）包住网格 RecyclerView（空状态/整理底栏仍为兄弟层），`MainActivity.setupSwipeRefresh` 绑定监听 → `rescanCache(pullRefresh=true)` 复用缓存扫描 + `reloadData`，回主线程收起指示器；「更多」菜单已移除刷新项，仅保留上传/下载
 - 搜索（关键词实时，含**标签名**，对齐桌面端 `search_memes`）+ 标签行过滤（多选叠加，全含匹配）+ 空状态切换（插画 + 导入按钮）
+- 启动剪贴板搜索：首次打开应用时把剪贴板纯文本填入搜索框（`auto_paste_clipboard` 默认开，设置页「搜索」区块可关闭；首次启动向导/首次运行跳过，只读取一次、不保存）
 - 设置页保存/重置接真实配置
 - 首次设置向导（`SetupGuideActivity` 5 步：欢迎/存储/复制/云同步/完成，替换原首启 AlertDialog）
 - 版本更新检查（GitHub Releases API，列表路径跳过 draft/prerelease/nightly/beta/rc 只推正式版；24h TTL 启动自动检查）
