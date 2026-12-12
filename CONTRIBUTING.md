@@ -57,7 +57,7 @@
 
 | 文件 | 职责 |
 |------|------|
-| `MainActivity.kt` | 主界面：导入/刷新/搜索/网格/整理模式/拖拽/分享/云行下载 |
+| `MainActivity.kt` | 主界面：导入/刷新/搜索（一键清空）/网格/整理模式/拖拽/分享/云行下载 |
 | `SettingsActivity.kt` | 设置页：配置读写、缩略图质量、存储迁移、云端同步、局域网互联、备份、更新检查 |
 | `MemeDb.kt` | SQLite 封装（7 表 schema 与桌面端逐列一致 + 列迁移） |
 | `ConfigStore.kt` | JSON 配置（DEFAULTS 与桌面端 `config.py` 一致），6 个密钥字段经 Keystore 加解密 |
@@ -79,6 +79,7 @@
 | `UpdateChecker.kt` | 版本更新检查（GitHub Releases + 24h TTL + 镜像下载） |
 | `SetupGuideActivity.kt` | 首次设置向导（5 步） |
 | `QuickTileService.kt` | 控制中心快捷磁贴（TileService） |
+| `res/drawable/ic_search_clear.xml` | 搜索框一键清空图标（两根细线垂直相交并整体旋转 45° 的 vector drawable） |
 
 ## 存储布局（与桌面端对应）
 
