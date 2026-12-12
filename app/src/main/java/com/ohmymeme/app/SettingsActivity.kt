@@ -51,6 +51,7 @@ class SettingsActivity : AppCompatActivity() {
         setupStorage()
         setupLan()
         setupQuickSettings()
+        setupOverlay()
     }
 
     override fun onResume() {
@@ -59,6 +60,7 @@ class SettingsActivity : AppCompatActivity() {
             usbPending = false
             connectUsb()
         }
+        refreshOverlayStatus()
     }
 
     private fun setupTitle() {
@@ -260,6 +262,82 @@ class SettingsActivity : AppCompatActivity() {
             cfg.optBoolean("webdav_allow_insecure", false)
         setText(R.id.et_lan_port, cfg.optInt("lan_port", 17852).toString())
         setText(R.id.et_lan_secret, cfg.optString("lan_secret", ""))
+        findViewById<SwitchMaterial>(R.id.sw_overlay).isChecked =
+            cfg.optBoolean("overlay_enabled", false)
+        findViewById<SwitchMaterial>(R.id.sw_overlay_qq).isChecked =
+            cfg.optBoolean("overlay_app_qq", true)
+        findViewById<SwitchMaterial>(R.id.sw_overlay_wechat).isChecked =
+            cfg.optBoolean("overlay_app_wechat", true)
+        findViewById<SwitchMaterial>(R.id.sw_overlay_telegram).isChecked =
+            cfg.optBoolean("overlay_app_telegram", true)
+    }
+
+    private fun setupOverlay() {
+        // 悬浮联想带权限引导，开关即时落盘，避免授予权限后忘点保存导致不生效
+        bindOverlaySwitch(R.id.sw_overlay, "overlay_enabled", false)
+        bindOverlaySwitch(R.id.sw_overlay_qq, "overlay_app_qq", true)
+        bindOverlaySwitch(R.id.sw_overlay_wechat, "overlay_app_wechat", true)
+        bindOverlaySwitch(R.id.sw_overlay_telegram, "overlay_app_telegram", true)
+        findViewById<View>(R.id.btn_overlay_perm).setOnClickListener { requestOverlayPermission() }
+        refreshOverlayStatus()
+    }
+
+    private fun bindOverlaySwitch(id: Int, key: String, default: Boolean) {
+        findViewById<SwitchMaterial>(id).setOnCheckedChangeListener { _, checked ->
+            if (ConfigStore.get(this).optBoolean(key, default) != checked) {
+                ConfigStore.set(this, key, checked)
+                ConfigStore.save(this)
+            }
+            if (id == R.id.sw_overlay) {
+                if (checked) requestOverlayPermission()
+                refreshOverlayStatus()
+            }
+        }
+    }
+
+    private fun refreshOverlayStatus() {
+        val tv = findViewById<TextView>(R.id.tv_overlay_status) ?: return
+        if (!findViewById<SwitchMaterial>(R.id.sw_overlay).isChecked) {
+            tv.text = getString(R.string.overlay_status_off)
+            return
+        }
+        val canOverlay = TypedTextService.isOverlayAllowed(this)
+        val a11y = TypedTextService.isEnabled(this)
+        tv.text = when {
+            canOverlay && a11y -> getString(R.string.overlay_status_ready)
+            canOverlay -> getString(R.string.overlay_status_need_a11y)
+            a11y -> getString(R.string.overlay_status_need_overlay)
+            else -> getString(R.string.overlay_status_need_both)
+        }
+    }
+
+    /** 依次补齐悬浮窗与无障碍权限：先悬浮窗，回来后再引导开启无障碍 */
+    private fun requestOverlayPermission() {
+        if (!TypedTextService.isOverlayAllowed(this)) {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:$packageName")
+            )
+            try {
+                startActivity(intent)
+            } catch (e: Exception) {
+                try {
+                    startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION))
+                } catch (e2: Exception) {
+                    toast(getString(R.string.overlay_status_need_overlay))
+                }
+            }
+            return
+        }
+        if (!TypedTextService.isEnabled(this)) {
+            try {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            } catch (e: Exception) {
+                toast(getString(R.string.overlay_status_need_a11y))
+            }
+            return
+        }
+        toast(getString(R.string.overlay_status_ready))
     }
 
     private fun setText(id: Int, value: String) {
@@ -1345,6 +1423,10 @@ class SettingsActivity : AppCompatActivity() {
             findViewById<SwitchMaterial>(R.id.sw_webdav_insecure).isChecked)
         ConfigStore.set(this, "lan_port", textOf(R.id.et_lan_port).toIntOrNull() ?: 17852)
         ConfigStore.set(this, "lan_secret", textOf(R.id.et_lan_secret))
+        ConfigStore.set(this, "overlay_enabled", findViewById<SwitchMaterial>(R.id.sw_overlay).isChecked)
+        ConfigStore.set(this, "overlay_app_qq", findViewById<SwitchMaterial>(R.id.sw_overlay_qq).isChecked)
+        ConfigStore.set(this, "overlay_app_wechat", findViewById<SwitchMaterial>(R.id.sw_overlay_wechat).isChecked)
+        ConfigStore.set(this, "overlay_app_telegram", findViewById<SwitchMaterial>(R.id.sw_overlay_telegram).isChecked)
 
         ConfigStore.save(this)
         ConfigStore.reload(this)
@@ -1358,6 +1440,7 @@ class SettingsActivity : AppCompatActivity() {
             rebuildThumbnails(newQuality)
         }
         android.util.Log.d(TAG, "saveConfig done")
+        refreshOverlayStatus()
         toast(getString(R.string.config_saved))
     }
 
