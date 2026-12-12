@@ -260,8 +260,14 @@ class TypedTextService : AccessibilityService() {
         items: List<SuggestionOverlay.Item>
     ) {
         if (!isOverlayAllowed(this)) return
-        val title = if (fallback) getString(R.string.overlay_recent_title)
-        else getString(R.string.overlay_suggest_title, keyword)
+        // 匹配不足时向右侧收缩：1 条按 1 列，其余按 2 列（最近使用同样 2 列，可左右滑动）
+        val slots = if (fallback) 2 else items.size.coerceIn(1, 2)
+        val title = when {
+            fallback -> getString(R.string.overlay_recent_title)
+            // 单列只有 70dp 宽，放不下完整标题，只显示关键词
+            slots == 1 -> keyword
+            else -> getString(R.string.overlay_suggest_title, keyword)
+        }
         val hint = if (target.canDrag) getString(R.string.overlay_hint_drag)
         else getString(R.string.overlay_hint_tap)
         val view = overlay ?: SuggestionOverlay(this).also { created ->
@@ -270,6 +276,7 @@ class TypedTextService : AccessibilityService() {
             created.onDragEnded = { sent ->
                 // QQ 接受拖放即已作为消息发出，此时才计入最近使用
                 val dragged = pendingRecord
+                android.util.Log.d(TAG, "drag ended result=$sent")
                 hideOverlay("drag-ended")
                 if (sent && dragged != null) recordUse(dragged)
             }
@@ -285,10 +292,10 @@ class TypedTextService : AccessibilityService() {
         val inset = imeBottomInset()
         android.util.Log.d(
             TAG,
-            "show overlay pkg=${target.pkg} items=${items.size} fallback=$fallback " +
+            "show overlay pkg=${target.pkg} items=${items.size} slots=$slots fallback=$fallback " +
                 "keywordLen=${keyword.length} inset=$inset"
         )
-        view.show(title, hint, items, inset, target.canDrag)
+        view.show(title, hint, items, inset, target.canDrag, slots)
         if (target.canDrag) prepareDragFiles(items)
     }
 
@@ -312,6 +319,7 @@ class TypedTextService : AccessibilityService() {
             android.util.Log.w(TAG, "startDragAndDrop failed: $ex")
             false
         }
+        android.util.Log.d(TAG, "start drag meme=${meme.id} started=$started")
         if (!started) {
             toast(getString(R.string.overlay_drag_unsupported))
             return
@@ -341,6 +349,7 @@ class TypedTextService : AccessibilityService() {
             android.util.Log.w(TAG, "materialize failed: $ex")
             null
         } ?: return
+        android.util.Log.d(TAG, "drag payload ready meme=${meme.id}")
         main.post { dragUris[meme.id] = uri }
     }
 

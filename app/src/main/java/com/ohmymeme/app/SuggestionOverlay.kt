@@ -1,5 +1,6 @@
 package com.ohmymeme.app
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
@@ -13,20 +14,21 @@ import android.view.DragEvent
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
-import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.WindowManager
+import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import kotlin.math.abs
 import kotlin.math.hypot
 
 /**
- * 输入框上方的推荐浮窗：TYPE_APPLICATION_OVERLAY + FLAG_NOT_FOCUSABLE，
- * 不抢聊天输入框焦点、不阻挡键盘。
+ * 输入框上方的推荐浮窗：右对齐、1~2 列可见、内容更新时交叉溶解。
+ * 首次出现做位移入场；后续更新只换内容与宽度，不做位移。
  */
 class SuggestionOverlay(private val context: Context) {
 
@@ -42,52 +44,95 @@ class SuggestionOverlay(private val context: Context) {
 
     private val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val handler = Handler(Looper.getMainLooper())
-    private val slop = ViewConfiguration.get(context).scaledTouchSlop
     private val density = context.resources.displayMetrics.density
+    private val dragSlop = dp(8f)
 
+    private var dragEnabled = false
+    private var dragSource: View? = null
     private var container: FrameLayout? = null
-    private var card: LinearLayout? = null
+    private var contentHost: FrameLayout? = null
     private var titleView: TextView? = null
     private var hintView: TextView? = null
-    private var cellsRow: LinearLayout? = null
     private var params: WindowManager.LayoutParams? = null
     private var hideTask: Runnable? = null
-    private var dragEnabled = false
     private var removeTask: Runnable? = null
+    private var widthAnimator: ValueAnimator? = null
+    private var currentScroll: View? = null
+
+    private val cellPx: Int get() = dp(54f).toInt()
+    private val gapPx: Int get() = dp(6f).toInt()
+    private val padPx: Int get() = dp(8f).toInt()
 
     fun show(
         title: String,
         hint: String,
         items: List<Item>,
         bottomInset: Int,
-        drag: Boolean
+        drag: Boolean,
+        slots: Int
     ) {
-        val root = ensureContainer()
-        // 上一次的退场动画可能还在跑：取消移除并复位，避免同一视图被重复 addView
+        ensureViews()
+        val root = container ?: return
+        val host = contentHost ?: return
+        val slotCount = slots.coerceIn(1, 2)
+        val contentWidth = contentWidthPx(slotCount)
+        val fresh = root.parent == null
+
         removeTask?.let { handler.removeCallbacks(it) }
         removeTask = null
+        widthAnimator?.cancel()
         root.animate().cancel()
         root.alpha = 1f
         root.translationY = 0f
+
         titleView?.text = title
         hintView?.text = hint
+        // 单列时头部放不下提示，只保留标题与关闭
+        hintView?.visibility = if (slotCount > 1) View.VISIBLE else View.GONE
         dragEnabled = drag
-        rebuildCells(items)
+
+        val newScroll = buildScroll(items, fresh)
+        newScroll.alpha = if (fresh) 1f else 0f
+        host.addView(newScroll, FrameLayout.LayoutParams(contentWidth, ViewGroup.LayoutParams.WRAP_CONTENT))
+        val old = currentScroll
+        currentScroll = newScroll
+        if (old != null) {
+            if (fresh) {
+                host.removeView(old)
+            } else {
+                newScroll.animate()
+                    .alpha(1f)
+                    .setDuration(CROSS_FADE_MS)
+                    .withEndAction { host.removeView(old) }
+                    .start()
+            }
+        }
+
         val p = params ?: buildParams().also { params = it }
         p.y = bottomInset
-        val alreadyAttached = root.parent != null
-        try {
-            if (alreadyAttached) {
-                wm.updateViewLayout(root, p)
-            } else {
+
+        if (fresh) {
+            host.layoutParams = host.layoutParams.apply { width = contentWidth }
+            root.alpha = 0f
+            root.translationY = dp(26f)
+            try {
                 wm.addView(root, p)
+            } catch (e: Exception) {
+                android.util.Log.w(TAG, "addView failed: $e")
+                return
             }
-        } catch (e: Exception) {
-            android.util.Log.w(TAG, "show overlay failed: $e")
-            return
+            isShowing = true
+            animateIn()
+        } else {
+            try {
+                wm.updateViewLayout(root, p)
+            } catch (e: Exception) {
+                android.util.Log.w(TAG, "updateViewLayout failed: $e")
+            }
+            if (host.layoutParams.width != contentWidth) {
+                animateWidth(host.layoutParams.width, contentWidth)
+            }
         }
-        isShowing = true
-        if (alreadyAttached) animateContent() else animateIn()
         scheduleAutoHide()
     }
 
@@ -95,6 +140,7 @@ class SuggestionOverlay(private val context: Context) {
         if (!isShowing) return
         isShowing = false
         cancelAutoHide()
+        widthAnimator?.cancel()
         val root = container ?: return
         root.animate().cancel()
         root.animate()
@@ -124,6 +170,7 @@ class SuggestionOverlay(private val context: Context) {
         isShowing = false
         removeTask?.let { handler.removeCallbacks(it) }
         removeTask = null
+        widthAnimator?.cancel()
         val root = container ?: return
         root.animate().cancel()
         if (root.parent != null) {
@@ -137,21 +184,21 @@ class SuggestionOverlay(private val context: Context) {
         root.translationY = 0f
     }
 
-    private fun ensureContainer(): FrameLayout {
-        container?.let { return it }
+    private fun ensureViews() {
+        if (container != null) return
         val root = FrameLayout(context).apply {
-            // 窗口铺满宽度，只让卡片本身接收触摸
-            setPadding(dp(8f).toInt(), 0, dp(8f).toInt(), 0)
+            setPadding(0, 0, dp(8f).toInt(), 0)
         }
         val panel = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             background = cardBackground()
             elevation = dp(12f)
+            setPadding(padPx, dp(6f).toInt(), padPx, padPx)
         }
         val header = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12f).toInt(), dp(8f).toInt(), dp(4f).toInt(), dp(2f).toInt())
+            setPadding(0, 0, 0, dp(2f).toInt())
         }
         titleView = TextView(context).apply {
             setTextColor(0xFFE2E8F0.toInt())
@@ -164,70 +211,73 @@ class SuggestionOverlay(private val context: Context) {
             setTextColor(0xFF8A94A8.toInt())
             textSize = 10f
             maxLines = 1
-            setPadding(dp(6f).toInt(), 0, dp(4f).toInt(), 0)
+            setPadding(dp(4f).toInt(), 0, dp(2f).toInt(), 0)
         }
         val close = TextView(context).apply {
             text = "×"
-            textSize = 17f
+            textSize = 16f
             setTextColor(0xFF8A94A8.toInt())
             gravity = Gravity.CENTER
-            setPadding(dp(10f).toInt(), dp(2f).toInt(), dp(10f).toInt(), dp(6f).toInt())
+            setPadding(dp(8f).toInt(), 0, dp(4f).toInt(), dp(2f).toInt())
             contentDescription = context.getString(R.string.overlay_close)
             setOnClickListener { hide() }
         }
         header.addView(titleView)
         header.addView(hintView)
         header.addView(close)
-        val scroll = HorizontalScrollView(context).apply {
-            isHorizontalScrollBarEnabled = false
-            clipToPadding = false
-            setPadding(dp(8f).toInt(), dp(2f).toInt(), dp(8f).toInt(), dp(8f).toInt())
+
+        val host = FrameLayout(context).apply {
+            layoutParams = LinearLayout.LayoutParams(contentWidthPx(2), ViewGroup.LayoutParams.WRAP_CONTENT)
         }
-        cellsRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-        scroll.addView(
-            cellsRow,
-            ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        )
         panel.addView(header)
-        panel.addView(scroll)
+        panel.addView(host)
         root.addView(
             panel,
             FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
         )
-        card = panel
         container = root
-        return root
+        contentHost = host
     }
 
     private fun buildParams(): WindowManager.LayoutParams =
         WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.BOTTOM or Gravity.START
-            y = 0
+            gravity = Gravity.BOTTOM or Gravity.END
         }
 
-    private fun rebuildCells(items: List<Item>) {
-        val row = cellsRow ?: return
-        row.removeAllViews()
-        val size = dp(54f).toInt()
-        items.forEach { item ->
-            row.addView(buildCell(item, size))
+    private fun contentWidthPx(slots: Int): Int =
+        slots * cellPx + (slots - 1) * gapPx
+
+    private fun buildScroll(items: List<Item>, stagger: Boolean): HorizontalScrollView {
+        val scroll = HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            clipToPadding = false
+            overScrollMode = View.OVER_SCROLL_NEVER
         }
+        val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+        items.forEachIndexed { index, item ->
+            row.addView(buildCell(item, index, items.size, stagger))
+        }
+        scroll.addView(
+            row,
+            ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        )
+        return scroll
     }
 
-    private fun buildCell(item: Item, sizePx: Int): View {
+    private fun buildCell(item: Item, index: Int, total: Int, stagger: Boolean): View {
         val cell = FrameLayout(context).apply {
-            layoutParams = LinearLayout.LayoutParams(sizePx, sizePx).apply {
-                marginEnd = dp(6f).toInt()
+            layoutParams = LinearLayout.LayoutParams(cellPx, cellPx).apply {
+                if (index < total - 1) marginEnd = gapPx
             }
         }
         val img = ImageView(context).apply {
@@ -254,10 +304,11 @@ class SuggestionOverlay(private val context: Context) {
             )
         )
         if (dragEnabled) {
-            cell.setOnDragListener { _, event ->
-                if (event.action == DragEvent.ACTION_DRAG_ENDED) {
-                    val sent = event.result
-                    onDragEnded?.invoke(sent)
+            cell.setOnDragListener { view, event ->
+                // DRAG_ENDED 会分发给窗内所有关心拖拽的视图，只有发起拖拽的那个才算数
+                if (event.action == DragEvent.ACTION_DRAG_ENDED && view === dragSource) {
+                    dragSource = null
+                    onDragEnded?.invoke(event.result)
                 }
                 true
             }
@@ -266,43 +317,64 @@ class SuggestionOverlay(private val context: Context) {
         cell.contentDescription = item.meme.originalName.ifEmpty {
             item.meme.filename.substringBeforeLast('.')
         }
+        if (stagger) {
+            cell.alpha = 0f
+            cell.translationY = dp(10f)
+            cell.scaleX = 0.92f
+            cell.scaleY = 0.92f
+            cell.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .setStartDelay(30L + index * 22L)
+                .setDuration(180)
+                .setInterpolator(PathInterpolator(0.2f, 0.9f, 0.2f, 1f))
+                .start()
+        }
         return cell
     }
 
+    /**
+     * 手势：移动超过阈值立即进入状态判定（无需长按）。
+     * 竖向拖拽交发送逻辑，横向移动留给滚动容器；未拖动的松手即单击。
+     */
     private fun attachTouch(cell: View, item: Item) {
         var downX = 0f
         var downY = 0f
-        var armed = false
+        var moved = false
         cell.setOnTouchListener { view, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downX = event.rawX
                     downY = event.rawY
-                    armed = true
+                    moved = false
                     cancelAutoHide()
-                    view.animate().scaleX(0.93f).scaleY(0.93f).setDuration(90).start()
+                    view.animate().scaleX(0.97f).scaleY(0.97f).setDuration(70).start()
                 }
 
                 MotionEvent.ACTION_MOVE -> {
-                    if (armed && hypot(event.rawX - downX, event.rawY - downY) > slop) {
-                        armed = false
-                        view.animate().scaleX(1f).scaleY(1f).setDuration(90).start()
-                        if (dragEnabled) onItemDrag?.invoke(view, item.meme)
+                    if (!moved) {
+                        val dx = event.rawX - downX
+                        val dy = event.rawY - downY
+                        if (hypot(dx, dy) > dragSlop) {
+                            moved = true
+                            view.animate().scaleX(1f).scaleY(1f).setDuration(70).start()
+                            if (dragEnabled && abs(dy) >= abs(dx)) {
+                                dragSource = view
+                                onItemDrag?.invoke(view, item.meme)
+                            }
+                        }
                     }
                 }
 
                 MotionEvent.ACTION_UP -> {
-                    view.animate().scaleX(1f).scaleY(1f).setDuration(130).start()
-                    if (armed) {
-                        armed = false
-                        // 点击回弹后再触发，避免浮窗先消失时看不到反馈
-                        view.postDelayed({ onItemTap?.invoke(item.meme) }, 60)
-                    }
+                    view.animate().scaleX(1f).scaleY(1f).setDuration(100).start()
+                    if (!moved) onItemTap?.invoke(item.meme)
                     scheduleAutoHide()
                 }
 
                 MotionEvent.ACTION_CANCEL -> {
-                    armed = false
                     view.animate().scaleX(1f).scaleY(1f).setDuration(90).start()
                     scheduleAutoHide()
                 }
@@ -311,52 +383,30 @@ class SuggestionOverlay(private val context: Context) {
         }
     }
 
+    /** 仅首次出现（或重新出现）时做位移入场，内容更新不做位移 */
     private fun animateIn() {
         val root = container ?: return
-        val panel = card ?: return
-        root.alpha = 0f
-        root.translationY = dp(30f)
-        panel.scaleX = 0.96f
-        panel.scaleY = 0.96f
         root.animate()
             .alpha(1f)
             .translationY(0f)
-            .setDuration(220)
-            .setInterpolator(android.view.animation.PathInterpolator(0.2f, 0.9f, 0.2f, 1f))
+            .setDuration(200)
+            .setInterpolator(PathInterpolator(0.2f, 0.9f, 0.2f, 1f))
             .start()
-        panel.animate()
-            .scaleX(1f)
-            .scaleY(1f)
-            .setDuration(260)
-            .setInterpolator(android.view.animation.PathInterpolator(0.2f, 1.1f, 0.3f, 1f))
-            .start()
-        staggerCells()
     }
 
-    private fun animateContent() {
-        staggerCells()
-    }
-
-    /** 逐个轻推入场，让换词时的内容刷新也有连贯感 */
-    private fun staggerCells() {
-        val row = cellsRow ?: return
-        for (i in 0 until row.childCount) {
-            val child = row.getChildAt(i)
-            child.animate().cancel()
-            child.alpha = 0f
-            child.translationY = dp(10f)
-            child.scaleX = 0.9f
-            child.scaleY = 0.9f
-            child.animate()
-                .alpha(1f)
-                .translationY(0f)
-                .scaleX(1f)
-                .scaleY(1f)
-                .setStartDelay(30L + i * 22L)
-                .setDuration(180)
-                .setInterpolator(android.view.animation.PathInterpolator(0.2f, 0.9f, 0.2f, 1f))
-                .start()
+    private fun animateWidth(from: Int, to: Int) {
+        val host = contentHost ?: return
+        val anim = ValueAnimator.ofInt(from, to).apply {
+            duration = WIDTH_MS
+            interpolator = PathInterpolator(0.2f, 0.9f, 0.2f, 1f)
+            addUpdateListener { a ->
+                val w = a.animatedValue as Int
+                host.layoutParams = (host.layoutParams as FrameLayout.LayoutParams).apply { width = w }
+                host.requestLayout()
+            }
         }
+        widthAnimator = anim
+        anim.start()
     }
 
     private fun scheduleAutoHide() {
@@ -384,5 +434,7 @@ class SuggestionOverlay(private val context: Context) {
     companion object {
         private const val TAG = "OhMyMeme/Overlay"
         private const val AUTO_HIDE_MS = 9000L
+        private const val CROSS_FADE_MS = 100L
+        private const val WIDTH_MS = 180L
     }
 }

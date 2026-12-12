@@ -227,7 +227,7 @@ Android/data/com.ohmymeme.app/
 
 ### 悬浮联想（输入框上方推荐）
 - **服务**：`TypedTextService` 只监听 QQ/微信/Telegram 的 `TYPE_VIEW_TEXT_CHANGED`（微信树被硬阻断但事件仍给全文）；`TypedPrompt.tailKeyword` 取尾部 12 字（空白/标点截断），180ms 防抖查 `MemeDb.search`，无命中回退 `getRecent`；文本仅内存匹配不落盘
-- **浮窗**：`SuggestionOverlay`（`TYPE_APPLICATION_OVERLAY` + `FLAG_NOT_FOCUSABLE|FLAG_NOT_TOUCH_MODAL`）不抢焦点；锚输入框上沿（否则输入法上沿 + 输入栏高度，再兜底 40% 屏高）；入场 220ms 上滑淡入 + 260ms 回弹 + 逐卡 22ms stagger，退场 140ms；仅聊天窗口离屏才收起（自身浮窗/输入法/系统栏窗口事件不算），文本瞬时清空延时 500ms
+- **浮窗**：`SuggestionOverlay`（`TYPE_APPLICATION_OVERLAY` + `FLAG_NOT_FOCUSABLE|FLAG_NOT_TOUCH_MODAL`，窗口 `WRAP_CONTENT` + `Gravity.END` 右对齐）不抢焦点；锚输入框上沿（否则输入法上沿 + 输入栏高度）；可见 1~2 列（仅 1 条匹配时 1 列，其余与最近使用 2 列），换列宽 180ms 动画、内容更新 100ms 交叉溶解，仅出现时做 200ms 上滑入场；仅聊天窗口离屏才收起，文本瞬时清空延时 500ms；单元移动超 8dp 即判定（竖向拖动、横向滚动），松手未移动即点击
 - **发送**：QQ 拖拽用 `cacheDir/overlay/` 物化文件的 FileProvider URI + `DRAG_FLAG_GLOBAL|GLOBAL_URI_READ`，`ACTION_DRAG_ENDED.result` 为真才 `recordUse`；微信/Telegram 只接受点击 → `ACTION_SEND` + `setPackage`
 - **配置**：`overlay_enabled` / `overlay_app_*`；manifest 声明 `SYSTEM_ALERT_WINDOW`；设置页「悬浮联想」含状态提示与「开启权限」
 
@@ -344,7 +344,6 @@ Android/data/com.ohmymeme.app/
 - 分组管理：长按分组胶囊重命名/删除（成员移回上层），最近使用分组「清空最近使用」
 - 标签系统：`promptEditTags` 对话框搜索/点选/回车新建标签，`setMemeTags` 孤儿标签清理；标签行多选叠加过滤（`memeIdsWithAllTags`），对齐桌面端 TagEditor + App.vue 标签栏
 - 整理模式（多选批量操作）：顶栏整理图标进入，点击卡片勾选 + 底部操作栏「已选 n 项 / 全选 / 取消 / 批量删除 / 加入分组 / 打标签」（批量打标签为追加模式，单张仍覆盖），`MemeDb.deleteMemes` 单事务批量删 + 物理文件与缩略图清理；整理模式下拖拽 handle 始终可见可拖拽，tap=选中/handle=排序共存
-- 拖拽排序：整理模式下用手柄排序，全局 `reorderMemes` / 分组内 `reorderCollectionMembers` 落库（门控见上方小节）
 - 点击分享：点击网格卡片经 FileProvider 把原图复制到内部 cache 后用 `ACTION_SEND` 打开系统分享，同时 `recordUse` 记最近使用；分享前按「复制处理」模式处理超限静态图
 - 复制处理：设置页可选「仅改后缀为 GIF（默认）/ 缩放 WebP / 转 GIF / 转隐写 GIF」，可避免 WebP；细节见上方「复制处理」小节
 - 备份与恢复（`BackupManager`）：设置页「备份数据」导出单 ZIP（meta + memes.db（`MemeDb.checkpoint` 先 WAL checkpoint）+ config.json + cache/ 全量 + thumbnails/）；「恢复数据」经 staging 解包校验（拒绝 `..`/绝对路径）后关库替换 DB、替换 config 并 `ConfigStore.reload`、SAF/真实路径双模迁移 cache/thumbnails，覆盖前弹确认框，完成后回设置页触发 `RESULT_OK` 刷新
