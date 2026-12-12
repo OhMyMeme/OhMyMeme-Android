@@ -1,6 +1,7 @@
 <resources>
     <string name="app_name">OhMyMeme</string>
     <string name="search_hint">搜索表情包...</string>
+    <string name="clear_search">清空搜索</string>
     <string name="transfer_in_progress">云端传输进行中</string>
     <string name="sort_order_manifest">manifest 排序（点击切换反向）</string>
     <string name="sort_order_manifest_desc">manifest 反向排序（点击回到正序）</string>

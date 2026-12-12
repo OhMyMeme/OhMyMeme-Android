@@ -432,13 +432,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupSearch() {
-        findViewById<EditText>(R.id.et_search).addTextChangedListener(
+        val search = findViewById<EditText>(R.id.et_search)
+        val clear = findViewById<ImageView>(R.id.btn_search_clear)
+        clear.visibility = if (search.text.isEmpty()) View.GONE else View.VISIBLE
+        clear.setOnClickListener { search.text.clear() }
+        search.addTextChangedListener(
             object : android.text.TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
 
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
 
                 override fun afterTextChanged(s: android.text.Editable?) {
+                    clear.visibility = if (s.isNullOrEmpty()) View.GONE else View.VISIBLE
                     currentKeyword = s?.toString() ?: ""
                     searchHandler.removeCallbacks(searchReload)
                     searchHandler.postDelayed(searchReload, SEARCH_DEBOUNCE_MS)
