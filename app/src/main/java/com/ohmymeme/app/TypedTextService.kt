@@ -12,10 +12,12 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.text.TextUtils
 import android.view.View
 import android.view.WindowManager
+import android.view.inputmethod.InputMethodManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityWindowInfo
 import androidx.core.content.FileProvider
@@ -45,6 +47,10 @@ class TypedTextService : AccessibilityService() {
     private val dragUris = ConcurrentHashMap<Long, Uri>()
     private var pendingRecord: Meme? = null
     private var inputTop = -1
+    private var imePackages: Set<String> = emptySet()
+    private var imeCheckedAt = 0L
+    private var emptyHideTask: Runnable? = null
+    private var chatWindowId = -1
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -56,7 +62,7 @@ class TypedTextService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
-        hideOverlay()
+        hideOverlay("interrupt")
     }
 
     override fun onDestroy() {
@@ -70,37 +76,92 @@ class TypedTextService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val e = event ?: return
         val pkg = e.packageName?.toString() ?: return
+        val type = e.eventType
+
+        // 浮窗自身也是本应用的窗口，其出现/更新会回流成窗口事件，不能因此收起
         if (pkg == packageName) {
-            hideOverlay()
+            if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && isOwnActivity(e)) {
+                hideOverlay("own-activity")
+            }
             return
         }
-        val target = TypedPrompt.targetOf(pkg) ?: run {
-            if (showingPkg.isNotEmpty()) hideOverlay()
+        // 输入法与系统栏的窗口事件与推荐无关，误判会立刻收掉刚弹出的浮窗
+        if (isInputMethod(pkg) || pkg == SYSTEM_UI) return
+
+        val target = TypedPrompt.targetOf(pkg)
+        if (target == null || !enabledFor(this, pkg)) {
+            if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && pkg != showingPkg &&
+                chatWindowGone(e)
+            ) {
+                hideOverlay("foreground:$pkg")
+            }
             return
         }
-        if (!enabledFor(this, pkg)) {
-            if (showingPkg.isNotEmpty()) hideOverlay()
-            return
-        }
-        when (e.eventType) {
+        when (type) {
             AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED -> onTextChanged(e, target)
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
-                if (showingPkg.isNotEmpty() && pkg != showingPkg) hideOverlay()
+                if (pkg != showingPkg && chatWindowGone(e)) hideOverlay("window:$pkg")
             }
         }
+    }
+
+    /**
+     * 聊天窗口是否已经离开屏幕。用它判断「切走了」而不是看事件来源包名，
+     * 这样浮窗自身、输入法、系统栏的窗口事件都不会误收起推荐。
+     */
+    private fun chatWindowGone(e: AccessibilityEvent): Boolean {
+        if (chatWindowId == -1) return true
+        if (e.windowId == chatWindowId) return false
+        return try {
+            val list = windows ?: return true
+            list.none { it.id == chatWindowId }
+        } catch (ex: Exception) {
+            true
+        }
+    }
+
+    private fun isOwnActivity(e: AccessibilityEvent): Boolean {
+        val cls = e.className?.toString() ?: return false
+        return cls.startsWith("$packageName.")
+    }
+
+    /** 输入法包名（含当前默认输入法）缓存 5s，避免每条事件都查询 IMM */
+    private fun isInputMethod(pkg: String): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        if (now - imeCheckedAt > IME_CACHE_MS) {
+            val set = HashSet<String>()
+            try {
+                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                imm?.enabledInputMethodList?.forEach { set.add(it.packageName) }
+            } catch (ex: Exception) {
+                android.util.Log.w(TAG, "read ime list failed: $ex")
+            }
+            val current = Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
+            current?.substringBefore('/')?.takeIf { it.isNotEmpty() }?.let { set.add(it) }
+            imePackages = set
+            imeCheckedAt = now
+        }
+        return imePackages.contains(pkg)
     }
 
     private fun onTextChanged(e: AccessibilityEvent, target: TypedPrompt.Target) {
         if (e.isPassword) return
         val text = eventText(e) ?: return
         inputTop = sourceTop(e)
+        chatWindowId = e.windowId
         val keyword = TypedPrompt.tailKeyword(text)
+        android.util.Log.d(
+            TAG,
+            "text pkg=${target.pkg} len=${text.length} keywordLen=${keyword.length}"
+        )
         if (keyword.isEmpty()) {
             lastKeyword = ""
             inputTop = -1
-            hideOverlay()
+            // 输入法组合过程中的瞬时清空不应闪掉浮窗，稍等一下再收
+            scheduleEmptyHide()
             return
         }
+        cancelEmptyHide()
         if (keyword == lastKeyword && overlay?.isShowing == true && showingPkg == target.pkg) return
         lastKeyword = keyword
         scheduleQuery(target, keyword)
@@ -129,6 +190,19 @@ class TypedTextService : AccessibilityService() {
         } catch (ex: Exception) {
             null
         }
+    }
+
+    private fun scheduleEmptyHide() {
+        generation++
+        emptyHideTask?.let { main.removeCallbacks(it) }
+        val task = Runnable { hideOverlay("empty-text") }
+        emptyHideTask = task
+        main.postDelayed(task, EMPTY_HIDE_MS)
+    }
+
+    private fun cancelEmptyHide() {
+        emptyHideTask?.let { main.removeCallbacks(it) }
+        emptyHideTask = null
     }
 
     private fun scheduleQuery(target: TypedPrompt.Target, keyword: String) {
@@ -161,7 +235,7 @@ class TypedTextService : AccessibilityService() {
         }
         if (gen != generation) return
         if (rows.isEmpty()) {
-            main.post { if (gen == generation) hideOverlay() }
+            main.post { if (gen == generation) hideOverlay("no-match") }
             return
         }
         val items = rows.map { meme ->
@@ -196,7 +270,7 @@ class TypedTextService : AccessibilityService() {
             created.onDragEnded = { sent ->
                 // QQ 接受拖放即已作为消息发出，此时才计入最近使用
                 val dragged = pendingRecord
-                hideOverlay()
+                hideOverlay("drag-ended")
                 if (sent && dragged != null) recordUse(dragged)
             }
             created.onHidden = {
@@ -208,7 +282,13 @@ class TypedTextService : AccessibilityService() {
         }
         showingPkg = target.pkg
         showingTarget = target
-        view.show(title, hint, items, imeBottomInset(), target.canDrag)
+        val inset = imeBottomInset()
+        android.util.Log.d(
+            TAG,
+            "show overlay pkg=${target.pkg} items=${items.size} fallback=$fallback " +
+                "keywordLen=${keyword.length} inset=$inset"
+        )
+        view.show(title, hint, items, inset, target.canDrag)
         if (target.canDrag) prepareDragFiles(items)
     }
 
@@ -265,7 +345,7 @@ class TypedTextService : AccessibilityService() {
     }
 
     private fun sendByShare(target: TypedPrompt.Target, meme: Meme) {
-        hideOverlay()
+        hideOverlay("share")
         sendPool.execute {
             val shareFile: File
             val mime: String
@@ -331,8 +411,12 @@ class TypedTextService : AccessibilityService() {
         }
     }
 
-    private fun hideOverlay() {
+    private fun hideOverlay(reason: String) {
+        cancelEmptyHide()
+        chatWindowId = -1
         generation++
+        val showing = overlay?.isShowing == true
+        if (showing) android.util.Log.d(TAG, "hide overlay: $reason")
         overlay?.hide()
     }
 
@@ -344,6 +428,7 @@ class TypedTextService : AccessibilityService() {
         showingTarget = null
         pendingRecord = null
         inputTop = -1
+        chatWindowId = -1
     }
 
     private fun clearOverlayCache() {
@@ -414,6 +499,9 @@ class TypedTextService : AccessibilityService() {
         private const val OVERLAY_THUMB_PX = 54
         private const val OVERLAY_DIR = "overlay"
         private const val INPUT_BAR_DP = 56
+        private const val IME_CACHE_MS = 5000L
+        private const val EMPTY_HIDE_MS = 500L
+        private const val SYSTEM_UI = "com.android.systemui"
 
         fun isEnabled(context: Context): Boolean {
             val expected = ComponentName(context, TypedTextService::class.java)

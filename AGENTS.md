@@ -226,10 +226,10 @@ Android/data/com.ohmymeme.app/
 - `isOnMobileData` 经 `ConnectivityManager.activeNetwork` + `getNetworkCapabilities` 判 TRANSPORT_WIFI/CELLULAR；**必须声明 `android.permission.ACCESS_NETWORK_STATE`**（缺权限时该调用抛 `SecurityException`，会随 `onCreate` 直接崩溃）；方法内另捕获 `SecurityException` 按非移动网络降级（返回 false = 允许预取），保证启动不被网络状态查询中断
 
 ### 悬浮联想（输入框上方推荐）
-- **服务**：`TypedTextService` 只监听 QQ/微信/Telegram 的 `TYPE_VIEW_TEXT_CHANGED`（`flagRetrieveInteractiveWindows`；微信树被硬阻断但事件仍给全文）；`TypedPrompt.tailKeyword` 取尾部 12 字（遇空白/标点截断），180ms 防抖查 `MemeDb.search`，无命中回退 `getRecent`；文本仅内存匹配不落盘
-- **浮窗**：`SuggestionOverlay`（`TYPE_APPLICATION_OVERLAY` + `FLAG_NOT_FOCUSABLE|FLAG_NOT_TOUCH_MODAL`）不抢焦点；位置按 `TYPE_INPUT_METHOD` 窗口上沿算 `imeBottomInset()`（无 IME 回退 40% 屏高）；入场 220ms 上滑淡入 + 260ms 回弹缩放 + 逐卡 22ms stagger，退场 140ms 下移淡出，延迟移除且 show 取消待移除任务防重入 addView
-- **发送**：QQ `canDrag=true`，拖拽用 `cacheDir/overlay/` 物化文件的 FileProvider URI + `DRAG_FLAG_GLOBAL|GLOBAL_URI_READ`（后台预物化，未就绪 Toast），`ACTION_DRAG_ENDED.result` 为真才 `recordUse`；微信/Telegram 实测接收拖拽但不发送，改点击 → `ACTION_SEND` + `setPackage`（`MemeCopyProcessor` 预处理）
-- **配置**：`overlay_enabled`（默认关）/`overlay_app_qq`/`overlay_app_wechat`/`overlay_app_telegram`；manifest 声明 `SYSTEM_ALERT_WINDOW`；设置页「悬浮联想」含状态提示与「开启权限」（先悬浮窗后无障碍）
+- **服务**：`TypedTextService` 只监听 QQ/微信/Telegram 的 `TYPE_VIEW_TEXT_CHANGED`（微信树被硬阻断但事件仍给全文）；`TypedPrompt.tailKeyword` 取尾部 12 字（空白/标点截断），180ms 防抖查 `MemeDb.search`，无命中回退 `getRecent`；文本仅内存匹配不落盘
+- **浮窗**：`SuggestionOverlay`（`TYPE_APPLICATION_OVERLAY` + `FLAG_NOT_FOCUSABLE|FLAG_NOT_TOUCH_MODAL`）不抢焦点；锚输入框上沿（否则输入法上沿 + 输入栏高度，再兜底 40% 屏高）；入场 220ms 上滑淡入 + 260ms 回弹 + 逐卡 22ms stagger，退场 140ms；仅聊天窗口离屏才收起（自身浮窗/输入法/系统栏窗口事件不算），文本瞬时清空延时 500ms
+- **发送**：QQ 拖拽用 `cacheDir/overlay/` 物化文件的 FileProvider URI + `DRAG_FLAG_GLOBAL|GLOBAL_URI_READ`，`ACTION_DRAG_ENDED.result` 为真才 `recordUse`；微信/Telegram 只接受点击 → `ACTION_SEND` + `setPackage`
+- **配置**：`overlay_enabled` / `overlay_app_*`；manifest 声明 `SYSTEM_ALERT_WINDOW`；设置页「悬浮联想」含状态提示与「开启权限」
 
 ### 版本更新（UpdateChecker.kt）
 - **启动自动检查（24h TTL）**：`shouldCheck`/`markChecked`（SharedPreferences `update_check`，发起即打点），距上次检查超 24h 才在启动后台自动查一次（首跑跳过），避免每次启动重复弹更新框；设置页手动检查不受 TTL 限制
