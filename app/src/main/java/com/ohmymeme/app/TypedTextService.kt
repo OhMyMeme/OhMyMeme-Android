@@ -19,6 +19,7 @@ import android.view.View
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import androidx.core.content.FileProvider
 import java.io.File
@@ -199,13 +200,20 @@ class TypedTextService : AccessibilityService() {
         scheduleQuery(target, keyword)
     }
 
-    /** 浮窗显示期间轮询输入法窗口：键盘收起时没有窗口事件，只能主动查 */
+    /**
+     * 浮窗显示期间轮询：输入法窗口收起、或输入框已被删空时主动收起。
+     * 部分输入框删到空不会发文本变更事件（QQ 就是如此），只能主动查。
+     */
     private fun startImeWatch() {
         stopImeWatch()
         val task = object : Runnable {
             override fun run() {
                 imeWatchTask = null
                 if (overlay?.isShowing != true) return
+                if (isFocusedInputEmpty()) {
+                    hideOverlay("empty-input")
+                    return
+                }
                 if (!isImeVisible()) {
                     hideOverlay("ime-hidden")
                     return
@@ -221,6 +229,20 @@ class TypedTextService : AccessibilityService() {
     private fun stopImeWatch() {
         imeWatchTask?.let { main.removeCallbacks(it) }
         imeWatchTask = null
+    }
+
+    /** 当前聚焦的输入框是否已为空；读不到节点时按非空处理 */
+    private fun isFocusedInputEmpty(): Boolean {
+        return try {
+            val root = rootInActiveWindow ?: return false
+            val node = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
+            val text = node.text?.toString()
+            if (text != null) return text.isEmpty()
+            // QQ 把空输入框的 Editable 暴露成 null，只有原生 EditText 才这样处理
+            node.className == "android.widget.EditText" && node.isEditable
+        } catch (ex: Exception) {
+            false
+        }
     }
 
     /** 输入法面板是否还在屏上（拿不到窗口信息时按可见处理，避免误收起） */
