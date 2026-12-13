@@ -401,7 +401,8 @@ class SuggestionOverlay(private val context: Context) {
             interpolator = PathInterpolator(0.2f, 0.9f, 0.2f, 1f)
             addUpdateListener { a ->
                 val w = a.animatedValue as Int
-                host.layoutParams = (host.layoutParams as FrameLayout.LayoutParams).apply { width = w }
+                // host 的父容器是 LinearLayout，LayoutParams 类型随父容器而定，不能强转
+                host.layoutParams = host.layoutParams.apply { width = w }
                 host.requestLayout()
             }
         }
