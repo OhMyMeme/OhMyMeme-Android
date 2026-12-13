@@ -57,8 +57,8 @@
 
 | 文件 | 职责 |
 |------|------|
-| `MainActivity.kt` | 主界面：导入/刷新/搜索（启动剪贴板粘贴）/网格/整理模式/拖拽/分享/云行下载 |
-| `SettingsActivity.kt` | 设置页：配置读写、缩略图质量、搜索自动粘贴开关、存储迁移、云端同步、局域网互联、备份、更新检查 |
+| `MainActivity.kt` | 主界面：导入/刷新/搜索（剪贴板自动粘贴、一键清空）/网格/整理模式/拖拽/分享/云行下载 |
+| `SettingsActivity.kt` | 设置页：配置读写、缩略图质量、剪贴板粘贴模式、存储迁移、云端同步、局域网互联、备份、更新检查 |
 | `MemeDb.kt` | SQLite 封装（7 表 schema 与桌面端逐列一致 + 列迁移） |
 | `ConfigStore.kt` | JSON 配置（DEFAULTS 与桌面端 `config.py` 一致），6 个密钥字段经 Keystore 加解密 |
 | `CryptoUtil.kt` | Android Keystore AES-GCM 加解密（硬件背书密钥） |

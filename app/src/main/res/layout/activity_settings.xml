@@ -62,35 +62,32 @@
                 android:textSize="13sp"
                 android:textStyle="bold" />
 
-            <LinearLayout
-                android:layout_width="match_parent"
+            <TextView
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal"
-                android:paddingTop="6dp"
-                android:paddingBottom="4dp">
+                android:layout_marginTop="10dp"
+                android:labelFor="@id/sp_clipboard_mode"
+                android:text="@string/clipboard_mode_label"
+                android:textColor="@color/fg_secondary"
+                android:textSize="12.5sp" />
 
-                <TextView
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:labelFor="@id/sw_auto_paste_clipboard"
-                    android:text="@string/settings_auto_paste_clipboard"
-                    android:textColor="@color/fg_secondary"
-                    android:textSize="12.5sp" />
-
-                <com.google.android.material.switchmaterial.SwitchMaterial
-                    android:id="@+id/sw_auto_paste_clipboard"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:checked="false" />
-            </LinearLayout>
+            <Spinner
+                android:id="@+id/sp_clipboard_mode"
+                android:layout_width="match_parent"
+                android:layout_height="40dp"
+                android:layout_marginTop="6dp"
+                android:background="@drawable/bg_input"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:textColor="@color/fg"
+                android:textSize="13sp" />
 
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
                 android:lineSpacingExtra="2dp"
-                android:text="@string/settings_auto_paste_clipboard_hint"
+                android:text="@string/clipboard_mode_hint"
                 android:textColor="@color/muted"
                 android:textSize="11.5sp" />
 

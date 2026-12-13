@@ -9,6 +9,7 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -31,6 +32,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.view.animation.PathInterpolator
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
@@ -60,8 +62,10 @@ class MainActivity : AppCompatActivity() {
     private val executor = Executors.newSingleThreadExecutor()
     private val syncExecutor = Executors.newSingleThreadExecutor()
     private var currentKeyword = ""
-    /** 启动后首次获得窗口焦点时读取一次剪贴板，之后（含从设置页返回）不再粘贴 */
-    private var pendingClipboardPaste = false
+    /** 剪贴板模式：off / foreground / focus */
+    private var clipboardMode = "off"
+    /** 回到前台后等待窗口重新获得焦点再读取剪贴板 */
+    private var pendingForegroundPaste = false
     private var activeCollectionId: Long? = null
     private val activeTags = mutableSetOf<String>()
     private val expandedSidebarIds = mutableSetOf<Long>()
@@ -179,7 +183,6 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
         onBackPressedDispatcher.addCallback(this, sidebarBackCallback)
         Shizuku.addRequestPermissionResultListener(qqPermissionListener)
-        pendingClipboardPaste = savedInstanceState == null && !StoragePaths.isFirstRun(this)
 
         setupLogo()
         setupTitleButtons()
@@ -209,18 +212,23 @@ class MainActivity : AppCompatActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (!hasFocus || !pendingClipboardPaste) return
-        pendingClipboardPaste = false
-        pasteClipboardToSearch()
+        if (hasFocus && pendingForegroundPaste) consumeForegroundPaste()
     }
 
-    /** 启动时把剪贴板纯文本填入搜索框；Android 10+ 需在窗口获得焦点后读取 */
-    private fun pasteClipboardToSearch() {
-        if (!ConfigStore.get(this).optBoolean("auto_paste_clipboard", false)) return
+    /** 应用回到前台时按配置读取一次剪贴板；Android 10+ 需窗口获得焦点后才能读 */
+    private fun consumeForegroundPaste() {
+        pendingForegroundPaste = false
+        if (clipboardMode != "foreground") return
+        pasteClipboardToSearch(replace = true)
+    }
+
+    private fun pasteClipboardToSearch(replace: Boolean) {
+        if (clipboardMode == "off") return
         val search = findViewById<EditText>(R.id.et_search)
-        if (search.text.isNotEmpty()) return
+        if (!replace && search.text.isNotEmpty()) return
         val text = clipboardText()?.trim().orEmpty()
         if (text.isEmpty() || text.codePointCount(0, text.length) > MAX_AUTO_PASTE_CHARS) return
+        if (search.text.toString() == text) return
         search.setText(text)
         search.setSelection(text.length)
     }
@@ -474,6 +482,10 @@ class MainActivity : AppCompatActivity() {
         val clear = findViewById<ImageView>(R.id.btn_search_clear)
         clear.visibility = if (search.text.isEmpty()) View.GONE else View.VISIBLE
         clear.setOnClickListener { search.text.clear() }
+        search.clearFocus()
+        search.setOnFocusChangeListener { _, hasFocus ->
+            if (hasFocus && clipboardMode == "focus") pasteClipboardToSearch(replace = false)
+        }
         search.addTextChangedListener(
             object : android.text.TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
@@ -488,6 +500,28 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         )
+        setupSearchFocus(search)
+    }
+
+    /** 输入法收起时清除焦点，避免光标一直闪烁 */
+    private fun setupSearchFocus(search: EditText) {
+        val content = findViewById<View>(android.R.id.content)
+        var imeVisible = false
+        content.viewTreeObserver.addOnGlobalLayoutListener {
+            val visibleFrame = Rect()
+            content.getWindowVisibleDisplayFrame(visibleFrame)
+            val height = content.rootView.height
+            if (height <= 0) return@addOnGlobalLayoutListener
+            val nowVisible = height - visibleFrame.bottom > height * 0.15f
+            if (imeVisible && !nowVisible && search.hasFocus()) search.clearFocus()
+            imeVisible = nowVisible
+        }
+    }
+
+    private fun hideKeyboardAndClearSearchFocus(search: EditText) {
+        val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.hideSoftInputFromWindow(search.windowToken, 0)
+        search.clearFocus()
     }
 
     private fun setupSortOrder() {
@@ -649,6 +683,12 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        clipboardMode = ConfigStore.get(this).optString("clipboard_paste_mode", "off")
+        pendingForegroundPaste =
+            clipboardMode == "foreground" && !StoragePaths.isFirstRun(this)
+        if (pendingForegroundPaste) {
+            window.decorView.post { if (hasWindowFocus()) consumeForegroundPaste() }
+        }
         syncTransferHandler.postDelayed(syncTransferPolling, 600)
         if (StorageMigrator.isMigrating()) showMigrationWait() else dismissMigrationWait()
     }
@@ -866,8 +906,20 @@ class MainActivity : AppCompatActivity() {
 
     /** 边缘右滑打开侧栏 / 侧栏内左滑关闭（对齐桌面端侧栏条滑动手势），仅观察不拦截子视图 */
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) clearSearchFocusIfOutside(ev)
         if (detectSidebarSwipe(ev)) return true
         return super.dispatchTouchEvent(ev)
+    }
+
+    /** 点击搜索框外时收起输入法并清除焦点，避免光标持续闪烁 */
+    private fun clearSearchFocusIfOutside(ev: MotionEvent) {
+        val search = findViewById<EditText>(R.id.et_search) ?: return
+        if (!search.hasFocus()) return
+        val rect = Rect()
+        search.getGlobalVisibleRect(rect)
+        if (!rect.contains(ev.rawX.toInt(), ev.rawY.toInt())) {
+            hideKeyboardAndClearSearchFocus(search)
+        }
     }
 
     private fun detectSidebarSwipe(ev: MotionEvent): Boolean {

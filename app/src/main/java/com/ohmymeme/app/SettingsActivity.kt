@@ -100,6 +100,11 @@ class SettingsActivity : AppCompatActivity() {
             it.setSelection(4)
         }
 
+        val clipboardAdapter = ArrayAdapter.createFromResource(
+            this, R.array.clipboard_mode_options, android.R.layout.simple_spinner_dropdown_item
+        )
+        findViewById<Spinner>(R.id.sp_clipboard_mode).adapter = clipboardAdapter
+
         val syncAdapter = ArrayAdapter.createFromResource(
             this, R.array.sync_type_options, android.R.layout.simple_spinner_dropdown_item
         )
@@ -142,9 +147,15 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private val syncTypes = listOf("", "ftp", "s3", "r2", "webdav")
+    private val clipboardModes = listOf("off", "foreground", "focus")
 
     private fun syncTypePosition(type: String): Int {
         val idx = syncTypes.indexOf(type)
+        return if (idx >= 0) idx else 0
+    }
+
+    private fun clipboardModePosition(mode: String): Int {
+        val idx = clipboardModes.indexOf(mode)
         return if (idx >= 0) idx else 0
     }
 
@@ -169,8 +180,9 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun loadConfig() {
         val cfg = ConfigStore.get(this)
-        findViewById<SwitchMaterial>(R.id.sw_auto_paste_clipboard).isChecked =
-            cfg.optBoolean("auto_paste_clipboard", false)
+        findViewById<Spinner>(R.id.sp_clipboard_mode).setSelection(
+            clipboardModePosition(cfg.optString("clipboard_paste_mode", "off"))
+        )
         findViewById<SwitchMaterial>(R.id.sw_gif).isChecked = cfg.optBoolean("auto_play_gif", true)
         val quality = Thumbnailer.clampQuality(
             cfg.optInt("thumbnail_quality", Thumbnailer.DEFAULT_QUALITY)
@@ -1278,7 +1290,8 @@ class SettingsActivity : AppCompatActivity() {
         val newType = syncTypes[findViewById<Spinner>(R.id.sp_sync_type).selectedItemPosition]
         val newCloudDirect = findViewById<SwitchMaterial>(R.id.sw_cloud_direct).isChecked
         val newHideGallery = findViewById<SwitchMaterial>(R.id.sw_hide_gallery).isChecked
-        ConfigStore.set(this, "auto_paste_clipboard", findViewById<SwitchMaterial>(R.id.sw_auto_paste_clipboard).isChecked)
+        ConfigStore.set(this, "clipboard_paste_mode",
+            clipboardModes[findViewById<Spinner>(R.id.sp_clipboard_mode).selectedItemPosition])
         ConfigStore.set(this, "auto_play_gif", findViewById<SwitchMaterial>(R.id.sw_gif).isChecked)
         ConfigStore.set(this, "show_uncategorized", findViewById<SwitchMaterial>(R.id.sw_uncategorized).isChecked)
         ConfigStore.set(this, "record_recent_use", findViewById<SwitchMaterial>(R.id.sw_record_recent).isChecked)

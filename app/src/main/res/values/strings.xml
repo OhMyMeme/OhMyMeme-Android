@@ -119,8 +119,8 @@
     <string name="settings_title">OhMyMeme 设置</string>
     <string name="back">返回</string>
     <string name="search_section">搜索</string>
-    <string name="settings_auto_paste_clipboard">打开应用时自动粘贴剪贴板文本到搜索框</string>
-    <string name="settings_auto_paste_clipboard_hint">默认关闭。开启后仅在应用启动时读取一次剪贴板纯文本（超过 500 字忽略），不会保存或上传；Android 12 及以上读取时系统会显示剪贴板访问提示。</string>
+    <string name="clipboard_mode_label">剪贴板自动粘贴</string>
+    <string name="clipboard_mode_hint">「应用切到前台」会在每次回到应用时读取剪贴板并填入搜索框；「点击搜索框」会在搜索框为空且获得焦点时填入。剪贴板内容不会保存或上传，超过 500 字忽略；Android 12 及以上读取时系统会显示剪贴板访问提示。</string>
     <string name="gif_section">动图</string>
     <string name="gif_auto_play">动图自动播放</string>
 
@@ -396,6 +396,12 @@
     <string name="btn_save">保存</string>
     <string name="config_saved">已保存</string>
     <string name="config_reset">已恢复默认设置</string>
+
+    <string-array name="clipboard_mode_options">
+        <item>关闭</item>
+        <item>应用切到前台时自动粘贴</item>
+        <item>点击搜索框时自动粘贴</item>
+    </string-array>
 
     <string-array name="copy_mode_options">
         <item>@string/copy_mode_0</item>

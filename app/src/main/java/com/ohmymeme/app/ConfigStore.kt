@@ -83,7 +83,7 @@ object ConfigStore {
         "lan_port" to 17852,
         "lan_secret" to "",
         "sort_mode" to "manifest",
-        "auto_paste_clipboard" to false
+        "clipboard_paste_mode" to "off"
     )
 
     @Volatile

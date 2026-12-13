@@ -98,7 +98,7 @@ Android/data/com.ohmymeme.app/
 - 单例：`MemeDb.get(context)`，用 `applicationContext` 防泄漏
 
 ### 配置（ConfigStore.kt）
-- `DEFAULTS` 逐字段照搬桌面端 `config.py`，另含安卓专有 `hide_from_gallery=true`（相册隐藏）、`thumbnail_quality=85`（缩略图 WebP 质量）与 `auto_paste_clipboard=false`（启动自动粘贴剪贴板文本，默认关），桌面端无对应键，同步到电脑端时被忽略；字段含 `s3_path`、`webdav_timeout`、`record_recent_use`、`s3_addressing_style="virtual"`、`s3_signature_version="s3"`、`copy_avoid_webp=false`、`copy_resize_mode=4`、`manifest_include_*`、`cloud_direct`、`cloud_thumb_auto_push`、`webdav_allow_insecure=false` 等
+- `DEFAULTS` 逐字段照搬桌面端 `config.py`，另含安卓专有 `hide_from_gallery=true`（相册隐藏）、`thumbnail_quality=85`（缩略图 WebP 质量）与 `clipboard_paste_mode="off"`（剪贴板自动粘贴：off/foreground/focus，默认关），桌面端无对应键，同步到电脑端时被忽略；字段含 `s3_path`、`webdav_timeout`、`record_recent_use`、`s3_addressing_style="virtual"`、`s3_signature_version="s3"`、`copy_avoid_webp=false`、`copy_resize_mode=4`、`manifest_include_*`、`cloud_direct`、`cloud_thumb_auto_push`、`webdav_allow_insecure=false` 等
 - `SECRET_KEYS` 6 个密钥字段（s3_access_key/s3_secret_key/r2_access_key_id/r2_secret_access_key/ftp_password/webdav_password）写入前加密、读取后解密
 - `load()` 在读取时对密钥字段先解密；`save()` 加密副本后写盘；损坏文件回退默认值；**首次运行文件不存在时自动落盘默认配置**
 - 与桌面端差异：桌面端 Fernet，安卓端用 Android Keystore（硬件背书），格式不互通但字段名一致
@@ -203,11 +203,10 @@ Android/data/com.ohmymeme.app/
 - `MemeGridAdapter` 持有可变 `items`，`move(from,to)` 用 `notifyItemMoved`，`currentIds()` 供落库取序
 
 ### 搜索与剪贴板（MainActivity.kt）
-- 启动自动粘贴（`auto_paste_clipboard`，默认 false，设置页「搜索」区块）：非首次运行且非重建时 `onWindowFocusChanged(true)` 消费一次 `pendingClipboardPaste`，读取 `primaryClip` 首个非空纯文本，trim 后填入 `et_search` 并把光标移到末尾；超过 500 字忽略，关闭时完全不读取剪贴板
-- 最近使用视图走 `MemeDb.getRecent(limit, keyword)`，关键词匹配文件名/名称/标签名并保留最近使用顺序；`reloadData` 日志只记录关键词长度，不打印剪贴板原文
+- 配置 `clipboard_paste_mode`（off/foreground/focus，默认 off，设置 `sp_clipboard_mode`）：foreground 在 `onResume` 置 `pendingForegroundPaste`，窗口聚焦后读取 `primaryClip` 首个非空文本并替换搜索框；focus 在 `et_search` 获得焦点时读取，仅在搜索框为空时填入；超过 500 Unicode 码点忽略，off 完全不读取
+- 启动时 `clearFocus`；`ViewTreeObserver` 检测输入法由显示变隐藏时清焦点，`dispatchTouchEvent` 在搜索框外 ACTION_DOWN 时收起输入法并清焦点
 
 ### 列表排序切换（MainActivity.kt）
-- 搜索框右侧清空按钮 `btn_search_clear` 随输入内容显隐，点击 `search.text.clear()`；图标 `ic_search_clear.xml` 为两根垂直细线整体旋转 45° 的 vector（等价 SVG 路径），`et_search` 预留 40dp end padding 防文字与按钮重叠
 - 搜索框左侧两段式按钮（`sort_order_wrap`：`btn_sort_manifest` ImageView + `btn_sort_name` TextView，中间 1dp 分隔线），点击各半块独立切换
 - 四种模式（`SORT_MODES`）：`manifest` / `manifest_desc` / `name_asc` / `name_desc`，存配置键 `sort_mode`（`ConfigStore.DEFAULTS` 默认 `manifest`），启动 `setupSortOrder` 回填并 `updateSortOrderUi` 上色（未激活透明、正序 accent、反向 primary_strong，`applySortHalf` 用 `GradientDrawable.setCornerRadii` 拼两段圆角）
 - `applySortOrder(rows, collectionId)` 在 `reloadData` 的展示列表上排序（本地+云混合行都参与）：名称模式用 `NameSorter.compare`（对齐桌面端 `_name_sort_key`，数字感知+拼音）；manifest 模式经 `manifestOrderSource` 取顺序源——正数分组走 `CloudSync.cloudCollectionOrder`（分组子树序），否则 `CloudSync.manifestOrderCached`（云清单缓存），云清单不可用回退 `MemeDb.getAll` 本地默认序
@@ -321,7 +320,6 @@ Android/data/com.ohmymeme.app/
 - 缓存扫描、SAF 导入（20MiB/2560px 上限，ImportOutcome/ImportResult 汇总）、缩略图生成
 - 主界面下拉刷新：`activity_main.xml` 的 `swipe_refresh`（SwipeRefreshLayout）包住网格 RecyclerView（空状态/整理底栏仍为兄弟层），`MainActivity.setupSwipeRefresh` 绑定监听 → `rescanCache(pullRefresh=true)` 复用缓存扫描 + `reloadData`，回主线程收起指示器；「更多」菜单已移除刷新项，仅保留上传/下载
 - 搜索（关键词实时，含**标签名**，对齐桌面端 `search_memes`）+ 标签行过滤（多选叠加，全含匹配）+ 空状态切换（插画 + 导入按钮）
-- 搜索框一键清空：有输入时右侧显示细线 X 图标按钮，点击清空关键词并触发列表刷新
 - 设置页保存/重置接真实配置
 - 首次设置向导（`SetupGuideActivity` 5 步：欢迎/存储/复制/云同步/完成，替换原首启 AlertDialog）
 - 版本更新检查（GitHub Releases API，列表路径跳过 draft/prerelease/nightly/beta/rc 只推正式版；24h TTL 启动自动检查）

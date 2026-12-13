@@ -31,8 +31,8 @@ class ConfigDefaultsTest {
     }
 
     @Test
-    fun clipboardAutoPasteDisabledByDefault() {
-        assertEquals(false, ConfigStore.DEFAULTS["auto_paste_clipboard"])
+    fun clipboardPasteDisabledByDefault() {
+        assertEquals("off", ConfigStore.DEFAULTS["clipboard_paste_mode"])
     }
 
     @Test
