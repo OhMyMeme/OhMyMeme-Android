@@ -56,6 +56,12 @@ class TypedPromptTest {
     }
 
     @Test
+    fun likeWildcardsActAsBreaks() {
+        assertEquals("off", TypedPrompt.tailKeyword("100%off"))
+        assertEquals("包", TypedPrompt.tailKeyword("表情_包"))
+    }
+
+    @Test
     fun targetCapabilitiesFollowVerifiedPlatformBehavior() {
         val qq = TypedPrompt.targetOf(TypedPrompt.QQ)
         assertTrue(qq != null && qq.canDrag)

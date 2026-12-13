@@ -79,6 +79,9 @@
 | `UpdateChecker.kt` | 版本更新检查（GitHub Releases + 24h TTL + 镜像下载） |
 | `SetupGuideActivity.kt` | 首次设置向导（5 步） |
 | `QuickTileService.kt` | 控制中心快捷磁贴（TileService） |
+| `TypedTextService.kt` | 悬浮联想无障碍服务（白名单文本监听、浮窗生命周期、拖拽/分享分流） |
+| `SuggestionOverlay.kt` | 输入框上方推荐浮窗（右对齐 1~2 列、入场/交叉溶解/换列宽动画、手势判定） |
+| `TypedPrompt.kt` | 尾部关键词提取与目标应用能力表（纯 JVM，可单测） |
 | `res/drawable/ic_search_clear.xml` | 搜索框一键清空图标（两根细线垂直相交并整体旋转 45° 的 vector drawable） |
 
 搜索框一键清空：`MainActivity.setupSearch` 控制 `btn_search_clear` 随输入内容显隐，点击清空关键词并触发原有防抖刷新。

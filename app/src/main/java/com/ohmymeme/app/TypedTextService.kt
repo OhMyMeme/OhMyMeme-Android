@@ -44,7 +44,9 @@ class TypedTextService : AccessibilityService() {
     private var lastKeyword = ""
     private var generation = 0
 
-    private val dragUris = ConcurrentHashMap<Long, Uri>()
+    private class DragPayload(val uri: Uri, val file: File)
+
+    private val dragPayloads = ConcurrentHashMap<String, DragPayload>()
     private var pendingRecord: Meme? = null
     private var inputTop = -1
     private var imePackages: Set<String> = emptySet()
@@ -100,7 +102,8 @@ class TypedTextService : AccessibilityService() {
         when (type) {
             AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED -> onTextChanged(e, target)
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
-                if (pkg != showingPkg && chatWindowGone(e)) hideOverlay("window:$pkg")
+                // 同一应用内跳到其它页面（如搜索）也要收起：看聊天窗口是否还在屏上
+                if (chatWindowGone(e)) hideOverlay("window:$pkg")
             }
         }
     }
@@ -146,6 +149,10 @@ class TypedTextService : AccessibilityService() {
 
     private fun onTextChanged(e: AccessibilityEvent, target: TypedPrompt.Target) {
         if (e.isPassword) return
+        if (!isChatField(e)) {
+            hideOverlay("non-chat-field")
+            return
+        }
         val text = eventText(e) ?: return
         inputTop = sourceTop(e)
         chatWindowId = e.windowId
@@ -165,6 +172,19 @@ class TypedTextService : AccessibilityService() {
         if (keyword == lastKeyword && overlay?.isShowing == true && showingPkg == target.pkg) return
         lastKeyword = keyword
         scheduleQuery(target, keyword)
+    }
+
+    /** 输入框是否位于屏幕下半部分；搜索框等上方输入框直接忽略 */
+    private fun isChatField(e: AccessibilityEvent): Boolean {
+        val node = e.source ?: return true
+        return try {
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            val height = screenHeightPx()
+            rect.height() > 0 && rect.top > height / 3 && rect.bottom <= height + dp(2)
+        } catch (ex: Exception) {
+            true
+        }
     }
 
     /** 输入框在屏幕上的上沿；微信拿不到节点时返回 -1，改按输入法窗口推算 */
@@ -231,6 +251,7 @@ class TypedTextService : AccessibilityService() {
             }
         } catch (ex: Exception) {
             android.util.Log.w(TAG, "query failed: $ex")
+            main.post { if (gen == generation) hideOverlay("query-failed") }
             return
         }
         if (gen != generation) return
@@ -259,7 +280,7 @@ class TypedTextService : AccessibilityService() {
         fallback: Boolean,
         items: List<SuggestionOverlay.Item>
     ) {
-        if (!isOverlayAllowed(this)) return
+        if (!isOverlayAllowed(this) || !enabledFor(this, target.pkg)) return
         // 匹配不足时向右侧收缩：1 条按 1 列，其余按 2 列（最近使用同样 2 列，可左右滑动）
         val slots = if (fallback) 2 else items.size.coerceIn(1, 2)
         val title = when {
@@ -285,6 +306,7 @@ class TypedTextService : AccessibilityService() {
                 showingTarget = null
                 pendingRecord = null
             }
+            created.onClose = { hideOverlay("user-close") }
             overlay = created
         }
         showingPkg = target.pkg
@@ -296,18 +318,21 @@ class TypedTextService : AccessibilityService() {
                 "keywordLen=${keyword.length} inset=$inset"
         )
         view.show(title, hint, items, inset, target.canDrag, slots)
-        if (target.canDrag) prepareDragFiles(items)
+        if (target.canDrag) prepareDragFiles(items) else pruneDragPayloads(emptyList())
     }
 
+    private fun dragKey(meme: Meme): String = "${meme.id}:${meme.fileHash}"
+
     private fun startDrag(cell: View, meme: Meme) {
-        val uri = dragUris[meme.id]
-        if (uri == null) {
+        val payload = dragPayloads[dragKey(meme)]
+        if (payload == null) {
             toast(getString(R.string.overlay_drag_preparing))
-            prepareDragFile(meme)
+            // 复制是 IO，放后台做，别在手势线程上同步拷贝
+            dragPool.execute { prepareDragFile(meme) }
             return
         }
         val label = meme.originalName.ifEmpty { meme.filename.substringBeforeLast('.') }
-        val clip = ClipData.newUri(contentResolver, label, uri)
+        val clip = ClipData.newUri(contentResolver, label, payload.uri)
         val started = try {
             cell.startDragAndDrop(
                 clip,
@@ -328,29 +353,45 @@ class TypedTextService : AccessibilityService() {
     }
 
     private fun prepareDragFiles(items: List<SuggestionOverlay.Item>) {
+        pruneDragPayloads(items)
         dragPool.execute {
             for (item in items) {
-                if (dragUris.containsKey(item.meme.id)) continue
+                if (dragPayloads.containsKey(dragKey(item.meme))) continue
                 prepareDragFile(item.meme)
             }
         }
     }
 
+    /** 只保留当前推荐里还需要的物化文件，避免服务长时间运行时缓存越堆越多 */
+    private fun pruneDragPayloads(items: List<SuggestionOverlay.Item>) {
+        val keep = items.map { dragKey(it.meme) }.toSet()
+        for (key in dragPayloads.keys) {
+            if (key in keep) continue
+            val payload = dragPayloads.remove(key) ?: continue
+            try {
+                payload.file.delete()
+            } catch (ex: Exception) {
+                android.util.Log.w(TAG, "prune drag payload failed: $ex")
+            }
+        }
+    }
+
     private fun prepareDragFile(meme: Meme) {
-        if (dragUris.containsKey(meme.id)) return
-        val uri = try {
+        val key = dragKey(meme)
+        if (dragPayloads.containsKey(key)) return
+        val payload = try {
             val stor = Thumbnailer.findMemeFile(this, meme.filename) ?: return
             val ext = meme.filename.substringAfterLast('.', "img")
             val dir = File(cacheDir, OVERLAY_DIR).apply { mkdirs() }
             val out = File(dir, "${meme.id}_${System.nanoTime()}.$ext")
             stor.copyTo(out)
-            FileProvider.getUriForFile(this, "$packageName.fileprovider", out)
+            DragPayload(FileProvider.getUriForFile(this, "$packageName.fileprovider", out), out)
         } catch (ex: Exception) {
             android.util.Log.w(TAG, "materialize failed: $ex")
             null
         } ?: return
+        dragPayloads[key] = payload
         android.util.Log.d(TAG, "drag payload ready meme=${meme.id}")
-        main.post { dragUris[meme.id] = uri }
     }
 
     private fun sendByShare(target: TypedPrompt.Target, meme: Meme) {
@@ -441,7 +482,7 @@ class TypedTextService : AccessibilityService() {
     }
 
     private fun clearOverlayCache() {
-        dragUris.clear()
+        dragPayloads.clear()
         try {
             File(cacheDir, OVERLAY_DIR).listFiles()?.forEach { it.delete() }
         } catch (ex: Exception) {

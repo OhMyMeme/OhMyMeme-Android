@@ -38,6 +38,7 @@ class SuggestionOverlay(private val context: Context) {
     var onItemDrag: ((View, Meme) -> Unit)? = null
     var onDragEnded: ((Boolean) -> Unit)? = null
     var onHidden: (() -> Unit)? = null
+    var onClose: (() -> Unit)? = null
 
     var isShowing = false
         private set
@@ -128,7 +129,10 @@ class SuggestionOverlay(private val context: Context) {
                 wm.updateViewLayout(root, p)
             } catch (e: Exception) {
                 android.util.Log.w(TAG, "updateViewLayout failed: $e")
+                return
             }
+            // hide() 的延迟移除期间根视图仍在窗口上，复用时必须把显示状态恢复
+            isShowing = true
             if (host.layoutParams.width != contentWidth) {
                 animateWidth(host.layoutParams.width, contentWidth)
             }
@@ -220,7 +224,11 @@ class SuggestionOverlay(private val context: Context) {
             gravity = Gravity.CENTER
             setPadding(dp(8f).toInt(), 0, dp(4f).toInt(), dp(2f).toInt())
             contentDescription = context.getString(R.string.overlay_close)
-            setOnClickListener { hide() }
+            setOnClickListener {
+                // 交给服务收起，顺带作废还在跑的查询，避免关掉后又被旧结果弹回来
+                val close = onClose
+                if (close != null) close() else hide()
+            }
         }
         header.addView(titleView)
         header.addView(hintView)

@@ -21,7 +21,7 @@ object TypedPrompt {
         else -> null
     }
 
-    private const val BREAKS = "，。！？、；：,.!?;:~～()（）[]【】{}<>《》\"'“”‘’…"
+    private const val BREAKS = "，。！？、；：,.!?;:~～()（）[]【】{}<>《》\"'“”‘’…%_"
 
     /**
      * 取输入框全文的尾部关键词：从末尾向前截到空白或标点为止，超长只保留末尾。
