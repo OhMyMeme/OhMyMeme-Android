@@ -212,7 +212,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus && pendingForegroundPaste) consumeForegroundPaste()
+        if (!hasFocus) return
+        // 系统悬浮窗/分屏可能不回调 onResume，窗口重新聚焦时也要读取
+        if (clipboardMode == "foreground") consumeForegroundPaste()
     }
 
     /** 应用回到前台时按配置读取一次剪贴板；Android 10+ 需窗口获得焦点后才能读 */

@@ -203,7 +203,7 @@ Android/data/com.ohmymeme.app/
 - `MemeGridAdapter` 持有可变 `items`，`move(from,to)` 用 `notifyItemMoved`，`currentIds()` 供落库取序
 
 ### 搜索与剪贴板（MainActivity.kt）
-- 配置 `clipboard_paste_mode`（off/foreground/focus，默认 off，设置 `sp_clipboard_mode`）：foreground 在 `onResume` 置 `pendingForegroundPaste`，窗口聚焦后读取 `primaryClip` 首个非空文本并替换搜索框；focus 在 `et_search` 获得焦点时读取，仅在搜索框为空时填入；超过 500 Unicode 码点忽略，off 完全不读取
+- 配置 `clipboard_paste_mode`（off/foreground/focus，默认 off，设置 `sp_clipboard_mode`）：foreground 在 `onResume` 或系统悬浮窗/分屏重新聚焦时读取 `primaryClip` 首个非空文本并替换搜索框；focus 在 `et_search` 获得焦点时读取，仅在搜索框为空时填入；超过 500 Unicode 码点忽略，off 完全不读取
 - 启动时 `clearFocus`；`ViewTreeObserver` 检测输入法由显示变隐藏时清焦点，`dispatchTouchEvent` 在搜索框外 ACTION_DOWN 时收起输入法并清焦点
 
 ### 列表排序切换（MainActivity.kt）

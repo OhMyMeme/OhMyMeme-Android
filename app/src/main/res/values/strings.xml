@@ -120,7 +120,7 @@
     <string name="back">返回</string>
     <string name="search_section">搜索</string>
     <string name="clipboard_mode_label">剪贴板自动粘贴</string>
-    <string name="clipboard_mode_hint">「应用切到前台」会在每次回到应用时读取剪贴板并填入搜索框；「点击搜索框」会在搜索框为空且获得焦点时填入。剪贴板内容不会保存或上传，超过 500 字忽略；Android 12 及以上读取时系统会显示剪贴板访问提示。</string>
+    <string name="clipboard_mode_hint">「应用切到前台」会在每次回到应用、或系统悬浮窗重新获得焦点时读取剪贴板并填入搜索框；「点击搜索框」会在搜索框为空且获得焦点时填入。剪贴板内容不会保存或上传，超过 500 字忽略；Android 12 及以上读取时系统会显示剪贴板访问提示。</string>
     <string name="gif_section">动图</string>
     <string name="gif_auto_play">动图自动播放</string>
 
