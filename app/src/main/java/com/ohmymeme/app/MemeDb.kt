@@ -496,11 +496,11 @@ class MemeDb(context: Context) {
 
         if (keyword.isNotEmpty()) {
             where.add(
-                "(m.filename LIKE ? OR m.original_name LIKE ? OR m.id IN " +
+                "(m.filename LIKE ? ESCAPE '\\' OR m.original_name LIKE ? ESCAPE '\\' OR m.id IN " +
                     "(SELECT mt.meme_id FROM meme_tags mt JOIN tags t ON t.id = mt.tag_id " +
-                    "WHERE t.name LIKE ?))"
+                    "WHERE t.name LIKE ? ESCAPE '\\'))"
             )
-            val kw = "%$keyword%"
+            val kw = SqlLike.contains(keyword)
             params.add(kw)
             params.add(kw)
             params.add(kw)
@@ -559,9 +559,9 @@ class MemeDb(context: Context) {
         val params = mutableListOf<String>()
         if (keyword.isNotEmpty()) {
             where.add(
-                "(filename LIKE ? OR original_name LIKE ? OR id IN " +
+                "(filename LIKE ? ESCAPE '\\' OR original_name LIKE ? ESCAPE '\\' OR id IN " +
                     "(SELECT mt.meme_id FROM meme_tags mt JOIN tags t ON t.id = mt.tag_id " +
-                    "WHERE t.name LIKE ?))"
+                    "WHERE t.name LIKE ? ESCAPE '\\'))"
             )
             val kw = "%$keyword%"
             params.add(kw)
@@ -627,14 +627,27 @@ class MemeDb(context: Context) {
         return result
     }
 
-    fun getRecent(limit: Int = 50): List<Meme> {
+    fun getRecent(limit: Int = 50, keyword: String = ""): List<Meme> {
         val result = mutableListOf<Meme>()
-        db.rawQuery(
+        val params = mutableListOf<String>()
+        val sql = StringBuilder(
             "SELECT m.* FROM memes m JOIN recent_uses r ON r.meme_id = m.id " +
-                "WHERE (m.stego_of_hash IS NULL OR m.stego_of_hash = '') " +
-                "ORDER BY r.used_at DESC LIMIT ?",
-            arrayOf(limit.toString())
-        ).use { result.addAll(cursorToMemes(it)) }
+                "WHERE (m.stego_of_hash IS NULL OR m.stego_of_hash = '')"
+        )
+        if (keyword.isNotEmpty()) {
+            sql.append(
+                " AND (m.filename LIKE ? ESCAPE '\\' OR m.original_name LIKE ? ESCAPE '\\' OR m.id IN " +
+                    "(SELECT mt.meme_id FROM meme_tags mt JOIN tags t ON t.id = mt.tag_id " +
+                    "WHERE t.name LIKE ? ESCAPE '\\'))"
+            )
+            val kw = SqlLike.contains(keyword)
+            params.add(kw)
+            params.add(kw)
+            params.add(kw)
+        }
+        sql.append(" ORDER BY r.used_at DESC LIMIT ?")
+        params.add(limit.toString())
+        db.rawQuery(sql.toString(), params.toTypedArray()).use { result.addAll(cursorToMemes(it)) }
         return result
     }
 

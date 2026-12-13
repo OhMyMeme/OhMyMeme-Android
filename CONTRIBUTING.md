@@ -8,6 +8,7 @@
 - Android SDK 36（compileSdk / targetSdk），minSdk 28
 - 依赖用 `gradle/libs.versions.toml` 版本目录管理
 - 扫码连接二维码依赖 `com.journeyapps:zxing-android-embedded`（自带 Camera 权限与扫码 Activity，经 `ScanContract` 走 Activity Result API）
+- `AndroidManifest.xml` 还声明 `SYSTEM_ALERT_WINDOW`（悬浮联想浮窗）与 `TypedTextService` 无障碍服务（配置见 `res/xml/overlay_accessibility.xml`）；真机验证前需在系统设置手动授予「显示在其他应用上层」与无障碍服务，未授权时浮窗不会出现
 - `AndroidManifest.xml` 声明 `INTERNET` 与 `ACCESS_NETWORK_STATE`（后者供「移动网络时是否预取云端缩略图」判定，缺失时 `ConnectivityManager.activeNetwork` 抛 `SecurityException` 导致启动崩溃）
 
 ```bash
@@ -57,8 +58,8 @@
 
 | 文件 | 职责 |
 |------|------|
-| `MainActivity.kt` | 主界面：导入/刷新/搜索/网格/整理模式/拖拽/分享/云行下载 |
-| `SettingsActivity.kt` | 设置页：配置读写、缩略图质量、存储迁移、云端同步、局域网互联、备份、更新检查 |
+| `MainActivity.kt` | 主界面：导入/刷新/搜索（剪贴板自动粘贴、一键清空）/网格/整理模式/拖拽/分享/云行下载 |
+| `SettingsActivity.kt` | 设置页：配置读写、缩略图质量、剪贴板粘贴模式、存储迁移、云端同步、局域网互联、备份、更新检查 |
 | `MemeDb.kt` | SQLite 封装（7 表 schema 与桌面端逐列一致 + 列迁移） |
 | `ConfigStore.kt` | JSON 配置（DEFAULTS 与桌面端 `config.py` 一致），6 个密钥字段经 Keystore 加解密 |
 | `CryptoUtil.kt` | Android Keystore AES-GCM 加解密（硬件背书密钥） |
@@ -79,6 +80,12 @@
 | `UpdateChecker.kt` | 版本更新检查（GitHub Releases + 24h TTL + 镜像下载） |
 | `SetupGuideActivity.kt` | 首次设置向导（5 步） |
 | `QuickTileService.kt` | 控制中心快捷磁贴（TileService） |
+| `TypedTextService.kt` | 悬浮联想无障碍服务（白名单文本监听、浮窗生命周期、拖拽/分享分流） |
+| `SuggestionOverlay.kt` | 输入框上方推荐浮窗（右对齐 1~2 列、入场/交叉溶解/换列宽动画、手势判定） |
+| `TypedPrompt.kt` | 尾部关键词提取与目标应用能力表（纯 JVM，可单测） |
+| `res/drawable/ic_search_clear.xml` | 搜索框一键清空图标（两根细线垂直相交并整体旋转 45° 的 vector drawable） |
+
+搜索框一键清空：`MainActivity.setupSearch` 控制 `btn_search_clear` 随输入内容显隐，点击清空关键词并触发原有防抖刷新。
 
 ## 存储布局（与桌面端对应）
 

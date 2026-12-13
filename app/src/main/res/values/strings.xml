@@ -1,6 +1,7 @@
 <resources>
     <string name="app_name">OhMyMeme</string>
     <string name="search_hint">搜索表情包...</string>
+    <string name="clear_search">清空搜索</string>
     <string name="transfer_in_progress">云端传输进行中</string>
     <string name="sort_order_manifest">manifest 排序（点击切换反向）</string>
     <string name="sort_order_manifest_desc">manifest 反向排序（点击回到正序）</string>
@@ -117,6 +118,9 @@
 
     <string name="settings_title">OhMyMeme 设置</string>
     <string name="back">返回</string>
+    <string name="search_section">搜索</string>
+    <string name="clipboard_mode_label">剪贴板自动粘贴</string>
+    <string name="clipboard_mode_hint">「应用切到前台」会在每次回到应用、或系统悬浮窗重新获得焦点时读取剪贴板并填入搜索框；「点击搜索框」会在搜索框为空且获得焦点时填入。剪贴板内容不会保存或上传，超过 500 字忽略；Android 12 及以上读取时系统会显示剪贴板访问提示。</string>
     <string name="gif_section">动图</string>
     <string name="gif_auto_play">动图自动播放</string>
 
@@ -388,10 +392,39 @@
     <string name="manage_tag">打标签</string>
     <string name="manage_added_to_collection">已将 %1$d 个表情加入分组：%2$s</string>
 
+    <string name="overlay_title">悬浮联想</string>
+    <string name="overlay_hint">在聊天输入框上方悬浮推荐表情。QQ 支持把表情直接拖进聊天窗口发送；微信与 Telegram 的聊天窗口不接收图片拖放，点击后经分享面板发送。</string>
+    <string name="overlay_enabled">启用悬浮联想</string>
+    <string name="overlay_app_qq">QQ</string>
+    <string name="overlay_app_wechat">微信</string>
+    <string name="overlay_app_telegram">Telegram</string>
+    <string name="overlay_perm">开启权限</string>
+    <string name="overlay_status_off">未启用</string>
+    <string name="overlay_status_ready">已就绪，输入文字后会在输入框上方弹出推荐</string>
+    <string name="overlay_status_need_overlay">缺少「显示在其他应用上层」权限，点击「开启权限」授予</string>
+    <string name="overlay_status_need_a11y">缺少无障碍服务权限，点击「开启权限」开启「悬浮联想」</string>
+    <string name="overlay_status_need_both">缺少悬浮窗与无障碍权限，点击「开启权限」依次授予</string>
+    <string name="overlay_a11y_label">悬浮联想</string>
+    <string name="overlay_a11y_summary">输入文字时在聊天窗口上方推荐表情</string>
+    <string name="overlay_a11y_desc">监听聊天输入框的文字变化，在上方显示表情推荐，可直接拖拽发送。只在 QQ、微信、Telegram 中生效；输入内容仅用于本机匹配，不会保存或上传。</string>
+    <string name="overlay_suggest_title">联想 · %1$s</string>
+    <string name="overlay_hint_drag">拖拽</string>
+    <string name="overlay_hint_tap">点击</string>
+    <string name="overlay_close">关闭推荐</string>
+    <string name="overlay_drag_preparing">正在准备表情，请稍后再拖一次</string>
+    <string name="overlay_drag_unsupported">当前应用不支持拖拽发送，请点击表情</string>
+    <string name="overlay_no_app">没有找到可发送的应用</string>
+
     <string name="btn_reset">恢复默认</string>
     <string name="btn_save">保存</string>
     <string name="config_saved">已保存</string>
     <string name="config_reset">已恢复默认设置</string>
+
+    <string-array name="clipboard_mode_options">
+        <item>关闭</item>
+        <item>应用切到前台时自动粘贴</item>
+        <item>点击搜索框时自动粘贴</item>
+    </string-array>
 
     <string-array name="copy_mode_options">
         <item>@string/copy_mode_0</item>
