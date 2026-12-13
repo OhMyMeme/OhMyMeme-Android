@@ -5,9 +5,11 @@ import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.app.AlertDialog
 import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -30,6 +32,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.view.animation.PathInterpolator
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
@@ -59,6 +62,10 @@ class MainActivity : AppCompatActivity() {
     private val executor = Executors.newSingleThreadExecutor()
     private val syncExecutor = Executors.newSingleThreadExecutor()
     private var currentKeyword = ""
+    /** 剪贴板模式：off / foreground / focus */
+    private var clipboardMode = "off"
+    /** 回到前台后等待窗口重新获得焦点再读取剪贴板 */
+    private var pendingForegroundPaste = false
     private var activeCollectionId: Long? = null
     private val activeTags = mutableSetOf<String>()
     private val expandedSidebarIds = mutableSetOf<Long>()
@@ -125,6 +132,7 @@ class MainActivity : AppCompatActivity() {
         private const val SIDEBAR_ANIM_MS = 180L
         private const val SEARCH_DEBOUNCE_MS = 250L
         private const val WARM_UP_DELAY_MS = 1500L
+        private const val MAX_AUTO_PASTE_CHARS = 500
         // 与桌面端 #sidebar 的 width 过渡曲线一致（cubic-bezier(0.2, 0.8, 0.2, 1)）
         private val SIDEBAR_INTERPOLATOR = PathInterpolator(0.2f, 0.8f, 0.2f, 1f)
         private val SORT_MODES = setOf("manifest", "manifest_desc", "name_asc", "name_desc")
@@ -200,6 +208,58 @@ class MainActivity : AppCompatActivity() {
         searchHandler.removeCallbacks(searchReload)
         warmUpHandler.removeCallbacksAndMessages(null)
         super.onDestroy()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) {
+            pendingForegroundPaste = false
+            return
+        }
+        if (pendingForegroundPaste) consumeForegroundPaste()
+    }
+
+    override fun onTopResumedActivityChanged(isTopResumed: Boolean) {
+        super.onTopResumedActivityChanged(isTopResumed)
+        if (!isTopResumed) return
+        // 系统悬浮窗中切换焦点可能只回调 top-resumed，不回调 onResume
+        if (clipboardMode == "foreground" && !StoragePaths.isFirstRun(this)) {
+            pendingForegroundPaste = true
+            window.decorView.post { if (hasWindowFocus()) consumeForegroundPaste() }
+        }
+    }
+
+    /** 应用回到前台时按配置读取一次剪贴板；Android 10+ 需窗口获得焦点后才能读 */
+    private fun consumeForegroundPaste() {
+        pendingForegroundPaste = false
+        if (clipboardMode != "foreground") return
+        pasteClipboardToSearch(replace = true)
+    }
+
+    private fun pasteClipboardToSearch(replace: Boolean) {
+        if (clipboardMode == "off") return
+        val search = findViewById<EditText>(R.id.et_search)
+        if (!replace && search.text.isNotEmpty()) return
+        val text = clipboardText()?.trim().orEmpty()
+        if (text.isEmpty() || text.codePointCount(0, text.length) > MAX_AUTO_PASTE_CHARS) return
+        if (search.text.toString() == text) return
+        search.setText(text)
+        search.setSelection(text.length)
+    }
+
+    private fun clipboardText(): String? {
+        return try {
+            val cm = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
+            val clip = cm.primaryClip ?: return null
+            for (i in 0 until clip.itemCount) {
+                val text = clip.getItemAt(i).text
+                if (!text.isNullOrBlank()) return text.toString()
+            }
+            null
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "clipboard read failed: $e")
+            null
+        }
     }
 
     /** 云端直接使用：先用缓存清单渲染云行，再后台刷新清单/预取缩略图/补传缩略图 */
@@ -436,6 +496,10 @@ class MainActivity : AppCompatActivity() {
         val clear = findViewById<ImageView>(R.id.btn_search_clear)
         clear.visibility = if (search.text.isEmpty()) View.GONE else View.VISIBLE
         clear.setOnClickListener { search.text.clear() }
+        search.clearFocus()
+        search.setOnFocusChangeListener { _, hasFocus ->
+            if (hasFocus && clipboardMode == "focus") pasteClipboardToSearch(replace = false)
+        }
         search.addTextChangedListener(
             object : android.text.TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
@@ -450,6 +514,28 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         )
+        setupSearchFocus(search)
+    }
+
+    /** 输入法收起时清除焦点，避免光标一直闪烁 */
+    private fun setupSearchFocus(search: EditText) {
+        val content = findViewById<View>(android.R.id.content)
+        var imeVisible = false
+        content.viewTreeObserver.addOnGlobalLayoutListener {
+            val visibleFrame = Rect()
+            content.getWindowVisibleDisplayFrame(visibleFrame)
+            val height = content.rootView.height
+            if (height <= 0) return@addOnGlobalLayoutListener
+            val nowVisible = height - visibleFrame.bottom > height * 0.15f
+            if (imeVisible && !nowVisible && search.hasFocus()) search.clearFocus()
+            imeVisible = nowVisible
+        }
+    }
+
+    private fun hideKeyboardAndClearSearchFocus(search: EditText) {
+        val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.hideSoftInputFromWindow(search.windowToken, 0)
+        search.clearFocus()
     }
 
     private fun setupSortOrder() {
@@ -611,6 +697,12 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        clipboardMode = ConfigStore.get(this).optString("clipboard_paste_mode", "off")
+        pendingForegroundPaste =
+            clipboardMode == "foreground" && !StoragePaths.isFirstRun(this)
+        if (pendingForegroundPaste) {
+            window.decorView.post { if (hasWindowFocus()) consumeForegroundPaste() }
+        }
         syncTransferHandler.postDelayed(syncTransferPolling, 600)
         if (StorageMigrator.isMigrating()) showMigrationWait() else dismissMigrationWait()
     }
@@ -828,8 +920,20 @@ class MainActivity : AppCompatActivity() {
 
     /** 边缘右滑打开侧栏 / 侧栏内左滑关闭（对齐桌面端侧栏条滑动手势），仅观察不拦截子视图 */
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) clearSearchFocusIfOutside(ev)
         if (detectSidebarSwipe(ev)) return true
         return super.dispatchTouchEvent(ev)
+    }
+
+    /** 点击搜索框外时收起输入法并清除焦点，避免光标持续闪烁 */
+    private fun clearSearchFocusIfOutside(ev: MotionEvent) {
+        val search = findViewById<EditText>(R.id.et_search) ?: return
+        if (!search.hasFocus()) return
+        val rect = Rect()
+        search.getGlobalVisibleRect(rect)
+        if (!rect.contains(ev.rawX.toInt(), ev.rawY.toInt())) {
+            hideKeyboardAndClearSearchFocus(search)
+        }
     }
 
     private fun detectSidebarSwipe(ev: MotionEvent): Boolean {
@@ -1307,7 +1411,7 @@ class MainActivity : AppCompatActivity() {
                     limit = 10000
                 )
                 collectionId == COLLECTION_RECENT -> {
-                    val recent = db.getRecent(10000)
+                    val recent = db.getRecent(10000, keyword)
                     if (tags.isEmpty()) recent
                     else recent.filter { db.memeIdsWithAllTags(tags).contains(it.id) }
                 }
@@ -1328,7 +1432,7 @@ class MainActivity : AppCompatActivity() {
                     limit = 10000
                 )
             }
-            android.util.Log.d(TAG, "reloadData got ${memes.size} memes keyword='$keyword'")
+            android.util.Log.d(TAG, "reloadData got ${memes.size} memes keywordLength=${keyword.length}")
             var display = memes
             val cloudDirect = ConfigStore.get(this).optBoolean("cloud_direct", true)
             if (cloudDirect && keyword.isEmpty() && tags.isEmpty() && collectionId == null) {

@@ -82,7 +82,8 @@ object ConfigStore {
         "try_original_image" to false,
         "lan_port" to 17852,
         "lan_secret" to "",
-        "sort_mode" to "manifest"
+        "sort_mode" to "manifest",
+        "clipboard_paste_mode" to "off"
     )
 
     @Volatile
