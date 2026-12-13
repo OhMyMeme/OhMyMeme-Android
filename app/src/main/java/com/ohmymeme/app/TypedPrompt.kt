@@ -25,11 +25,12 @@ object TypedPrompt {
 
     /**
      * 取输入框全文的尾部关键词：从末尾向前截到空白或标点为止，超长只保留末尾。
-     * 末尾就是标点（如「哈哈，」）或全空白时返回空串，调用方据此收缩浮窗。
+     * 末尾是空白或标点（如「哈哈，」）或全空白时返回空串，调用方据此收缩浮窗。
      */
     fun tailKeyword(text: String): String {
         val trimmed = text.trimEnd()
-        if (trimmed.isEmpty()) return ""
+        // 末尾是空白也视为词已结束，避免输入空格后仍推荐上一个词
+        if (trimmed.isEmpty() || trimmed.length != text.length) return ""
         var start = trimmed.length
         while (start > 0 && !isBreak(trimmed[start - 1])) start--
         if (start >= trimmed.length) return ""

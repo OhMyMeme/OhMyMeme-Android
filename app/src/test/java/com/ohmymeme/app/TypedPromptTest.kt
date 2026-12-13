@@ -27,6 +27,13 @@ class TypedPromptTest {
     }
 
     @Test
+    fun trailingWhitespaceHidesKeyword() {
+        assertEquals("", TypedPrompt.tailKeyword("hello "))
+        assertEquals("", TypedPrompt.tailKeyword("你好　"))
+        assertEquals("", TypedPrompt.tailKeyword("hello world "))
+    }
+
+    @Test
     fun newlineStartsNewSegment() {
         assertEquals("def", TypedPrompt.tailKeyword("abc\ndef"))
     }
