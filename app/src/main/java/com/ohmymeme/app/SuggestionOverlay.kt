@@ -27,7 +27,7 @@ import kotlin.math.abs
 import kotlin.math.hypot
 
 /**
- * 输入框上方的推荐浮窗：右对齐、1~2 列可见、内容更新时交叉溶解。
+ * 输入框上方的推荐浮窗：右对齐、最多 3 列可见、内容更新时交叉溶解。
  * 首次出现做位移入场；后续更新只换内容与宽度，不做位移。
  */
 class SuggestionOverlay(private val context: Context) {
@@ -75,7 +75,7 @@ class SuggestionOverlay(private val context: Context) {
         ensureViews()
         val root = container ?: return
         val host = contentHost ?: return
-        val slotCount = slots.coerceIn(1, 2)
+        val slotCount = slots.coerceIn(1, 3)
         val contentWidth = contentWidthPx(slotCount)
         val fresh = root.parent == null
 

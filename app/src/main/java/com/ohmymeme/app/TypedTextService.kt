@@ -52,6 +52,7 @@ class TypedTextService : AccessibilityService() {
     private var imePackages: Set<String> = emptySet()
     private var imeCheckedAt = 0L
     private var emptyHideTask: Runnable? = null
+    private var imeWatchTask: Runnable? = null
     private var chatWindowId = -1
 
     override fun onServiceConnected() {
@@ -87,7 +88,14 @@ class TypedTextService : AccessibilityService() {
             }
             return
         }
-        // 输入法与系统栏的窗口事件与推荐无关，误判会立刻收掉刚弹出的浮窗
+        // 输入法收起后不再需要推荐；窗口状态变化时确认输入法窗口还在不在
+        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+            showingPkg.isNotEmpty() && !isImeVisible()
+        ) {
+            hideOverlay("ime-hidden")
+            return
+        }
+        // 输入法与系统栏的其它窗口事件与推荐无关，误判会立刻收掉刚弹出的浮窗
         if (isInputMethod(pkg) || pkg == SYSTEM_UI) return
 
         val target = TypedPrompt.targetOf(pkg)
@@ -174,6 +182,40 @@ class TypedTextService : AccessibilityService() {
         scheduleQuery(target, keyword)
     }
 
+    /** 浮窗显示期间轮询输入法窗口：键盘收起时没有窗口事件，只能主动查 */
+    private fun startImeWatch() {
+        stopImeWatch()
+        val task = object : Runnable {
+            override fun run() {
+                imeWatchTask = null
+                if (overlay?.isShowing != true) return
+                if (!isImeVisible()) {
+                    hideOverlay("ime-hidden")
+                    return
+                }
+                imeWatchTask = this
+                main.postDelayed(this, IME_WATCH_MS)
+            }
+        }
+        imeWatchTask = task
+        main.postDelayed(task, IME_WATCH_MS)
+    }
+
+    private fun stopImeWatch() {
+        imeWatchTask?.let { main.removeCallbacks(it) }
+        imeWatchTask = null
+    }
+
+    /** 输入法面板是否还在屏上（拿不到窗口信息时按可见处理，避免误收起） */
+    private fun isImeVisible(): Boolean {
+        return try {
+            val list = windows ?: return true
+            list.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+        } catch (ex: Exception) {
+            true
+        }
+    }
+
     /** 输入框是否位于屏幕下半部分；搜索框等上方输入框直接忽略 */
     private fun isChatField(e: AccessibilityEvent): Boolean {
         val node = e.source ?: return true
@@ -237,24 +279,15 @@ class TypedTextService : AccessibilityService() {
 
     private fun runQuery(target: TypedPrompt.Target, keyword: String, gen: Int) {
         if (gen != generation) return
-        val rows: List<Meme>
-        val fallback: Boolean
-        try {
-            val db = MemeDb.get(this)
-            val hit = db.search(keyword = keyword, limit = SUGGEST_LIMIT)
-            if (hit.isNotEmpty()) {
-                rows = hit
-                fallback = false
-            } else {
-                rows = db.getRecent(SUGGEST_LIMIT)
-                fallback = true
-            }
+        val rows: List<Meme> = try {
+            MemeDb.get(this).search(keyword = keyword, limit = SUGGEST_LIMIT)
         } catch (ex: Exception) {
             android.util.Log.w(TAG, "query failed: $ex")
             main.post { if (gen == generation) hideOverlay("query-failed") }
             return
         }
         if (gen != generation) return
+        // 没有匹配就什么都不显示（不回退最近使用）
         if (rows.isEmpty()) {
             main.post { if (gen == generation) hideOverlay("no-match") }
             return
@@ -264,7 +297,7 @@ class TypedTextService : AccessibilityService() {
         }
         main.post {
             if (gen != generation) return@post
-            showOverlay(target, keyword, fallback, items)
+            showOverlay(target, keyword, items)
         }
     }
 
@@ -277,18 +310,13 @@ class TypedTextService : AccessibilityService() {
     private fun showOverlay(
         target: TypedPrompt.Target,
         keyword: String,
-        fallback: Boolean,
         items: List<SuggestionOverlay.Item>
     ) {
         if (!isOverlayAllowed(this) || !enabledFor(this, target.pkg)) return
-        // 匹配不足时向右侧收缩：1 条按 1 列，其余按 2 列（最近使用同样 2 列，可左右滑动）
-        val slots = if (fallback) 2 else items.size.coerceIn(1, 2)
-        val title = when {
-            fallback -> getString(R.string.overlay_recent_title)
-            // 单列只有 70dp 宽，放不下完整标题，只显示关键词
-            slots == 1 -> keyword
-            else -> getString(R.string.overlay_suggest_title, keyword)
-        }
+        // 最多 3 列可见，匹配数不足时按实际条数收缩，超出部分横向滑动
+        val slots = items.size.coerceIn(1, MAX_SLOTS)
+        val title = if (slots == 1) keyword
+        else getString(R.string.overlay_suggest_title, keyword)
         val hint = if (target.canDrag) getString(R.string.overlay_hint_drag)
         else getString(R.string.overlay_hint_tap)
         val view = overlay ?: SuggestionOverlay(this).also { created ->
@@ -314,10 +342,11 @@ class TypedTextService : AccessibilityService() {
         val inset = imeBottomInset()
         android.util.Log.d(
             TAG,
-            "show overlay pkg=${target.pkg} items=${items.size} slots=$slots fallback=$fallback " +
+            "show overlay pkg=${target.pkg} items=${items.size} slots=$slots " +
                 "keywordLen=${keyword.length} inset=$inset"
         )
         view.show(title, hint, items, inset, target.canDrag, slots)
+        startImeWatch()
         if (target.canDrag) prepareDragFiles(items) else pruneDragPayloads(emptyList())
     }
 
@@ -463,6 +492,7 @@ class TypedTextService : AccessibilityService() {
 
     private fun hideOverlay(reason: String) {
         cancelEmptyHide()
+        stopImeWatch()
         chatWindowId = -1
         generation++
         val showing = overlay?.isShowing == true
@@ -472,6 +502,7 @@ class TypedTextService : AccessibilityService() {
 
     private fun hideOverlayNow() {
         generation++
+        stopImeWatch()
         overlay?.dismissImmediately()
         clearOverlayCache()
         showingPkg = ""
@@ -546,11 +577,13 @@ class TypedTextService : AccessibilityService() {
         private const val TAG = "OhMyMeme/TypedText"
         private const val QUERY_DELAY_MS = 180L
         private const val SUGGEST_LIMIT = 12
+        private const val MAX_SLOTS = 3
+        private const val IME_WATCH_MS = 350L
         private const val OVERLAY_THUMB_PX = 54
         private const val OVERLAY_DIR = "overlay"
         private const val INPUT_BAR_DP = 56
         private const val IME_CACHE_MS = 5000L
-        private const val EMPTY_HIDE_MS = 500L
+        private const val EMPTY_HIDE_MS = 300L
         private const val SYSTEM_UI = "com.android.systemui"
 
         fun isEnabled(context: Context): Boolean {
