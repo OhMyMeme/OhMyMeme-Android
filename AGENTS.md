@@ -65,6 +65,9 @@ app/src/main/
     UpdateChecker.kt    # 版本更新检查（GitHub Releases API，24h TTL 启动自动检查）
     SetupGuideActivity.kt # 首次设置向导（5 步：欢迎/存储/复制/云同步/完成）
     QuickTileService.kt # 控制中心快捷磁贴（TileService，点击打开主界面）
+    TypedTextService.kt # 悬浮联想无障碍服务（白名单文本监听 + 浮窗 + 拖拽/分享分流）
+    SuggestionOverlay.kt # 推荐浮窗（入场/退场动画、NOT_FOCUSABLE）
+    TypedPrompt.kt      # 尾部关键词 + 目标应用能力（纯 JVM，可单测）
   res/
     layout/activity_main.xml / activity_settings.xml / activity_setup_guide.xml / item_* / dialog_tag_editor.xml / dialog_add_collection.xml / dialog_qq_import.xml
     values/colors.xml   # 暗色配色（slate 体系：bg #0D0D0F、card/surface #1A1A1F、fg #E2E8F0、fg_secondary #94A3B8、muted #8A94A8、border #2A2A32、accent #3B82F6、primary_strong #1D4ED8）
@@ -93,6 +96,7 @@ Android/data/com.ohmymeme.app/
 ### 数据库（MemeDb.kt）
 - 7 表：`memes`/`tags`/`meme_tags`/`collections`/`meme_collections`/`favorites`/`recent_uses`，字段与桌面端 `database.py` 逐列一致
 - `PRAGMA`：`enableWriteAheadLogging()` 替代桌面端 `journal_mode=WAL`；外键依赖 ON DELETE CASCADE
+- 关键词 `LIKE` 经 `SqlLike` 转义并按字面匹配（search/count）
 - `getCollectionDepth` 在安卓上按 `pid == 0L` 判根（SQLite parent_id 无 NULL 时以 0 存储）
 - 列迁移：与桌面端相同的 `ALTER TABLE ... ADD COLUMN` 容错迁移
 - 单例：`MemeDb.get(context)`，用 `applicationContext` 防泄漏
@@ -195,7 +199,6 @@ Android/data/com.ohmymeme.app/
 - 取消收藏/移出最近使用后，若对应系统分组（收藏夹/最近使用）计数归零，自动退出该视图
 
 ### 拖拽排序（MainActivity.kt）
-- 拖拽排序已融入整理模式：整理模式下拖拽 handle 始终可见可拖拽，tap=选中，handle=排序，共存不互斥
 - 仅当关键词为空、当前为全局视图或正数真实分组，且网格至少有 2 张卡片时，卡片左上拖拽手柄显示并允许排序
 - 搜索中，以及收藏夹 `-2`、最近使用 `-3`、未分类 `-4` 视图均隐藏手柄且不得重排
 - `ItemTouchHelper` 的 `SortCallback.isLongPressDragEnabled()` 返回 false。仅手柄按下后拖动可调用 `startDrag`；主体长按发起拖拽
@@ -222,6 +225,12 @@ Android/data/com.ohmymeme.app/
 - 配置 `cloud_thumb_mobile_data`（默认 false）：「使用移动数据时自动获取云端缩略图」；设置页云端同步区块开关 `sw_cloud_thumb_mobile_data`
 - `startCloudDirect` 在起后台线程前取一次 `isCloudThumbPrefetchAllowed()`（开关开→允许；否则 `!isOnMobileData()`），仅门控启动批量预取 `CloudSync.prefetchCloudThumbs`；`autoPushThumbs` 与滚动到云端行时的按需单图拉取不受限
 - `isOnMobileData` 经 `ConnectivityManager.activeNetwork` + `getNetworkCapabilities` 判 TRANSPORT_WIFI/CELLULAR；**必须声明 `android.permission.ACCESS_NETWORK_STATE`**（缺权限时该调用抛 `SecurityException`，会随 `onCreate` 直接崩溃）；方法内另捕获 `SecurityException` 按非移动网络降级（返回 false = 允许预取），保证启动不被网络状态查询中断
+
+### 悬浮联想（输入框上方推荐）
+- **服务**：`TypedTextService` 只监听 QQ/微信/Telegram 的 `TYPE_VIEW_TEXT_CHANGED`（微信树被硬阻断但事件仍给全文）；`TypedPrompt.tailKeyword` 取尾部 12 字（空白/标点截断），180ms 防抖查 `MemeDb.search`，无命中直接隐藏；文本仅内存匹配不落盘
+- **浮窗**：`SuggestionOverlay`（`TYPE_APPLICATION_OVERLAY` + `FLAG_NOT_FOCUSABLE|FLAG_NOT_TOUCH_MODAL`，窗口 `WRAP_CONTENT` + `Gravity.END` 右对齐）不抢焦点；锚输入框上沿（否则输入法上沿 + 输入栏高度）；可见 1~3 列（按匹配数收缩，超出横向滑动），换列宽 180ms 动画、内容更新 100ms 交叉溶解，仅出现时做 200ms 上滑入场；仅聊天窗口离屏、文本为空或输入法收起时收起（文本清空延时 300ms）；单元移动超 8dp 即判定（竖向拖动、横向滚动），松手未移动即点击
+- **发送**：QQ 拖拽用 `cacheDir/overlay/` 文件的 FileProvider URI + `DRAG_FLAG_GLOBAL|GLOBAL_URI_READ`，`DRAG_ENDED.result` 为真才 `recordUse`，拖回浮窗不计；关闭/自动隐藏都经服务作废在途查询，交叉溶解期间屏蔽操作；微信/Telegram 只接受点击 → `ACTION_SEND` + `setPackage`
+- **配置**：`overlay_enabled` / `overlay_app_*`；manifest 声明 `SYSTEM_ALERT_WINDOW`；设置页「悬浮联想」含状态提示与「开启权限」
 
 ### 版本更新（UpdateChecker.kt）
 - **启动自动检查（24h TTL）**：`shouldCheck`/`markChecked`（SharedPreferences `update_check`，发起即打点），距上次检查超 24h 才在启动后台自动查一次（首跑跳过），避免每次启动重复弹更新框；设置页手动检查不受 TTL 限制
@@ -324,7 +333,7 @@ Android/data/com.ohmymeme.app/
 - 首次设置向导（`SetupGuideActivity` 5 步：欢迎/存储/复制/云同步/完成，替换原首启 AlertDialog）
 - 版本更新检查（GitHub Releases API，列表路径跳过 draft/prerelease/nightly/beta/rc 只推正式版；24h TTL 启动自动检查）
 - GIF 动图播放（`auto_play_gif` 开关控制，WebP 动图亦支持）
-- 云端同步（FTP/S3/R2/WebDAV + meme-index.json 清单 push/pull/test/status/清理云端孤儿；S3 兼容阿里云 OSS：V2 签名 + 虚拟主机寻址，设置页可切换 V4/AWS 标准）；同步清单可分别关闭标签/分组/收藏写入（关闭标签或分组前弹确认框）；WebDAV 测试连接遇自签名证书弹「服务器证书不受信任」确认，继续则保存 `webdav_allow_insecure=true` 并重试，设置页可随时关闭该开关
+- 云端同步：FTP/S3/R2/WebDAV + 清单 push/pull；S3 兼容阿里云 OSS（V2/virtual，可切 V4/AWS）；清单可分别关闭标签/分组/收藏；WebDAV 自签名证书确认
 - 最近使用记录：点击网格卡片 `recordUse` 记入 recent_uses（受 `record_recent_use` 开关控制），最近使用分组自动刷新
 - 启动自动同步：MainActivity 启动读 `sync_auto_sync`/`sync_auto_fetch_index` 配置，后台执行 pull/checkSyncStatus
 - 日志导出：设置页 `ACTION_CREATE_DOCUMENT` 选保存位置，后台 logcat `--pid` 写入文本文件
@@ -336,18 +345,16 @@ Android/data/com.ohmymeme.app/
 - 分组管理：长按分组胶囊重命名/删除（成员移回上层），最近使用分组「清空最近使用」
 - 标签系统：`promptEditTags` 对话框搜索/点选/回车新建标签，`setMemeTags` 孤儿标签清理；标签行多选叠加过滤（`memeIdsWithAllTags`），对齐桌面端 TagEditor + App.vue 标签栏
 - 整理模式（多选批量操作）：顶栏整理图标进入，点击卡片勾选 + 底部操作栏「已选 n 项 / 全选 / 取消 / 批量删除 / 加入分组 / 打标签」（批量打标签为追加模式，单张仍覆盖），`MemeDb.deleteMemes` 单事务批量删 + 物理文件与缩略图清理；整理模式下拖拽 handle 始终可见可拖拽，tap=选中/handle=排序共存
-- 拖拽排序：已融入整理模式。仅在空搜索、全局或正数真实分组且至少 2 张卡片时，卡片左上手柄显示并允许排序。卡片主体点击分享、长按发起拖拽，搜索/收藏夹/最近使用/未分类隐藏手柄；全局 `reorderMemes` / 分组内 `reorderCollectionMembers` 落库
-- 点击分享：点击网格卡片经 FileProvider（`file_paths.xml` 缓存路径）把原图复制到内部 cache 后用 `ACTION_SEND` 打开系统分享（微信/QQ 等），同时 `recordUse` 记最近使用；分享前按设置页「复制处理」模式处理超限静态图（见下方「复制处理」小节）
-- 复制处理（GifEncoder + GifStego.encode + MemeCopyProcessor）：模式 4（默认，`copy_resize_mode=4`）仅把原图字节复制为 `cacheDir/share_gif/{stem}.gif`（后缀改为 GIF、内容不变，动图/静态均适用，文件名主体保持原样，接收方可直接当 GIF 发送）；模式 1/2/3 对应桌面端 `clipboard_util.py` `convert_image_mode_1/2/3` —— 超过 `copy_resize_max` 上限的静态图在分享前按模式 1 缩放 WebP(q90) / 模式 2 转普通 GIF(256 色) / 模式 3 转隐写 GIF（基座 GIF + STG3 写入原图数据，可无损还原）；动图/未超限/处理失败回退原图直发；`copy_avoid_webp` 开启后动图 WebP 不转 GIF 直发、静态 WebP 走 PNG/JPG 输出（见上方「复制处理」小节）
-- 备份与恢复（`BackupManager`）：设置页「备份数据」导出单 ZIP（meta + memes.db（`MemeDb.checkpoint` 先 WAL checkpoint）+ config.json + cache/ 全量 + thumbnails/）；「恢复数据」经 staging 解包校验（拒绝 `..`/绝对路径）后关库替换 DB、替换 config 并 `ConfigStore.reload`、SAF/真实路径双模迁移 cache/thumbnails，覆盖前弹确认框，完成后回设置页触发 `RESULT_OK` 刷新
+- 点击分享：卡片经 FileProvider 复制到 cache 后 `ACTION_SEND` 分享并 `recordUse`；分享前按「复制处理」模式处理
+- 复制处理：可选仅改后缀 GIF（默认）/ 缩放 WebP / 转 GIF / 转隐写 GIF，可避免 WebP（细节见上）
+- 备份与恢复（`BackupManager`）：备份导出单 ZIP（meta + DB（先 WAL checkpoint）+ config + cache + thumbnails）；恢复经 staging 解包校验（拒绝 `..`/绝对路径）后关库替换 DB/config 并双模迁移 cache/thumbnails，覆盖前确认，完成后回设置页刷新
 - Logo 点击回主页：清 `activeTags`/`activeCollectionId`/搜索框并 `reloadData()`
-- 云端同步效率：FTP/WebDAV `push`/`pull` 用连接级 `ensuredDirs` 缓存远端目录、循环外仅 `ensureRemoteDir(memeDir)` 一次（消除逐文件 MKO/重复建目录）
 - 名称排序：`NameSorter`（数字感知 + 大小写不敏感，对齐桌面端 `_name_sort_key`）取代 SQL `ORDER BY name`
 - 列表排序切换：搜索框左侧两段式按钮（manifest 正/反向、名称 A-Z/Z-A），`sort_mode` 持久化到 `config.json`，全视图（全部/搜索/分组/标签/收藏/最近使用）生效，分组视图按分组子树清单序过滤成员
-- 顶栏云端传输进度：传输中显示「内圈 ↑↓ + 外圈进度环」（`TransferRingView` 自绘，files→bytes→不定进度，封顶 99%），空闲隐藏
+- 顶栏云端传输进度：`TransferRingView` 显示进度环（files→bytes→不定进度，封顶 99%），空闲隐藏
 - 移动网络缩略图门控：`cloud_thumb_mobile_data` 默认关，移动数据下跳过启动批量预取云端缩略图（滚动按需单图加载不受限）；manifest 声明 `ACCESS_NETWORK_STATE`
-- UI 视觉对齐桌面端 `style.css`：slate 色板、卡片 2dp 描边、按钮/input 4dp、弹窗 12dp 圆角描边（`AlertDialog.OhMyMeme` 用 `android:windowBackground=@drawable/bg_dialog` 提供窗口圆角背景，`android:background` 不作用于窗口会露系统白角；按钮色走 `android:buttonBar*Style`（框架 AlertController 只认 android: 前缀）+ 兼容无前缀 appcompat 版本，标题 `android:windowTitleStyle` 17sp 加粗单行省略）、弹出菜单 8dp、状态栏+导航栏固定 `bg`、空状态插画+导入按钮、主按钮 `#1D4ED8`
-- 接收分享导入：MainActivity 声明 `ACTION_SEND`/`ACTION_SEND_MULTIPLE`（image/*）intent-filter，`onCreate`/`onNewIntent` 取 `EXTRA_STREAM` URI 列表直接 `doImport`
+- UI 视觉对齐桌面端 `style.css`：slate 色板、卡片 2dp 描边、按钮/input 4dp、弹窗 12dp 圆角（`AlertDialog.OhMyMeme` 用 `android:windowBackground=@drawable/bg_dialog` 给窗口圆角，否则露系统白角；按钮色走 `android:buttonBar*Style`（框架只认 android: 前缀）+ 兼容无前缀 appcompat，标题 `android:windowTitleStyle` 17sp 加粗单行）、菜单 8dp、状态栏/导航栏固定 `bg`、空状态插画+导入按钮、主按钮 `#1D4ED8`
+- 接收分享导入：声明 `ACTION_SEND`/`ACTION_SEND_MULTIPLE`（image/*），`onCreate`/`onNewIntent` 取 `EXTRA_STREAM` 直接 `doImport`
 - 局域网互联：设置页「局域网互联」区块连接电脑端 `lan.py`，支持扫描发现/配对（发送设备信息待电脑端确认）/IP:端口 直连/拉取/上传/配置双向同步（弹窗确认）/密钥同步（电脑端 `allow_secret_config` 开关开启时动态显示，弹窗警告后同步）；拉取后同步分组（递归子集合）+ 标签
 - 「未分类」分组：顶栏胶囊显示未加入任何分组的表情（虚拟分组 `-4`，`MemeDb.search`/`count` 的 `uncategorizedOnly` 参数对应桌面端 `uncategorized_only`），计数 > 0 才显示、清零自动隐藏并退出视图；负数 id 使拖拽排序/长按分组菜单自动禁用；`CloudSync` 清单仅遍历真实 `collections` 表不受影响；设置页「显示『未分类』分组」开关（`show_uncategorized`，默认开，对齐桌面端 `config.py`/`settings.html`）
 - 控制中心快捷按钮：`QuickTileService`（`TileService`，manifest 声明 `BIND_QUICK_SETTINGS_TILE` + `quick_settings_tile.xml` 磁贴图标 `ic_qs_tile`），`onClick` 打开 MainActivity（锁屏先 `unlockAndRun`）；设置页「快捷开关」区块 + 「添加到控制中心」按钮弹添加指引（系统磁贴需用户在快捷设置编辑面板手动添加）

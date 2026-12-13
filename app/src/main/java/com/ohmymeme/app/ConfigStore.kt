@@ -83,7 +83,11 @@ object ConfigStore {
         "lan_port" to 17852,
         "lan_secret" to "",
         "sort_mode" to "manifest",
-        "clipboard_paste_mode" to "off"
+        "clipboard_paste_mode" to "off",
+        "overlay_enabled" to false,
+        "overlay_app_qq" to true,
+        "overlay_app_wechat" to true,
+        "overlay_app_telegram" to true
     )
 
     @Volatile
