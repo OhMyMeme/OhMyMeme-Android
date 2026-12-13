@@ -18,14 +18,14 @@
 
 - **搜索框焦点残留** — 启动时清除焦点，输入法收起时清焦点，点击搜索框外时收起输入法并清焦点，避免光标常驻闪烁（@RhoPaper；PR #18）
 - **最近使用视图不应用搜索关键词** — `getRecent` 支持关键词过滤并保留最近使用顺序（@RhoPaper；PR #18）
-- **悬浮联想浮窗稳定性** — 修复浮窗弹出后被自身、输入法或系统栏的窗口事件立即收起；修复切换列宽时 `LayoutParams` 强转导致的崩溃；浮窗在延迟移除窗口内被复用时恢复 `isShowing`；关闭或停用时作废在途查询；拖拽物化改到后台线程并按 id + 内容哈希缓存；只接受屏幕下半部分的输入框，避免搜索框触发推荐（@RhoPaper；PR #20）
+- **悬浮联想浮窗稳定性** — 修复浮窗弹出后被自身、输入法或系统栏的窗口事件立即收起；修复切换列宽时 `LayoutParams` 强转导致的崩溃；浮窗在延迟移除窗口内被复用时恢复 `isShowing`；关闭或停用时作废在途查询；拖拽物化改到后台线程并按 id + 内容哈希缓存；有来源节点时只接受屏幕下半部分的输入框，避免搜索框触发推荐；微信无障碍树被阻断、事件没有来源节点时单独放行（@RhoPaper；PR #20）
 - **搜索关键词中的通配符** — 关键词里的 `%`、`_` 不再作为 SQL `LIKE` 通配符，统一按字面匹配；悬浮联想的尾部关键词遇到这些字符直接断词（@RhoPaper；PR #20）
 
 ## 其他
 
 - **版本号** — versionCode 16 / versionName 0.7.1（@RhoPaper）
 - **新增权限与服务** — `SYSTEM_ALERT_WINDOW` 悬浮窗权限与无障碍服务声明（`overlay_accessibility.xml`，`flagRetrieveInteractiveWindows`）；输入文本仅用于本机匹配（@RhoPaper；PR #20）
-- **测试** — 100 个单测通过（新增 `TypedPromptTest` 12 例、`SqlLikeTest` 3 例，`ConfigDefaultsTest` 补充剪贴板默认值）；`:app:lintDebug` 0 error（@RhoPaper；PR #18–#20）
+- **测试** — 101 个单测通过（新增 `TypedPromptTest` 13 例、`SqlLikeTest` 3 例，`ConfigDefaultsTest` 补充剪贴板默认值）；`:app:lintDebug` 0 error（@RhoPaper；PR #18–#20）
 - **兼容性** — 悬浮联想需同时授予悬浮窗与无障碍权限，目前支持 QQ / 微信 / Telegram；微信与 Telegram 点击走分享面板，拖拽发送仅 QQ；Android 12 及以上读取剪贴板会显示系统访问提示（@RhoPaper；PR #18、#20）
 - **贡献者** — 代码来自 @RhoPaper（PR #18–#20）；需求 #8 来自 @Yuyears
 - 更新 `README.md`、`AGENTS.md`、`CONTRIBUTING.md`（@RhoPaper）

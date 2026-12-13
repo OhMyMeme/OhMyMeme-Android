@@ -175,7 +175,7 @@ class TypedTextService : AccessibilityService() {
 
     private fun onTextChanged(e: AccessibilityEvent, target: TypedPrompt.Target) {
         if (e.isPassword) return
-        if (!isChatField(e)) {
+        if (!isChatField(e, target)) {
             hideOverlay("non-chat-field")
             return
         }
@@ -255,9 +255,12 @@ class TypedTextService : AccessibilityService() {
         }
     }
 
-    /** 输入框是否位于屏幕下半部分；搜索框等上方输入框直接忽略 */
-    private fun isChatField(e: AccessibilityEvent): Boolean {
-        val node = e.source ?: return true
+    /**
+     * 输入框是否位于屏幕下半部分；搜索框等上方输入框直接忽略。
+     * 微信无障碍树被阻断、事件没有来源节点，只能按应用放行，否则微信完全不可用。
+     */
+    private fun isChatField(e: AccessibilityEvent, target: TypedPrompt.Target): Boolean {
+        val node = e.source ?: return target.pkg == TypedPrompt.WECHAT
         return try {
             val rect = Rect()
             node.getBoundsInScreen(rect)

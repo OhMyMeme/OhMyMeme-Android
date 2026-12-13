@@ -636,11 +636,11 @@ class MemeDb(context: Context) {
         )
         if (keyword.isNotEmpty()) {
             sql.append(
-                " AND (m.filename LIKE ? OR m.original_name LIKE ? OR m.id IN " +
+                " AND (m.filename LIKE ? ESCAPE '\\' OR m.original_name LIKE ? ESCAPE '\\' OR m.id IN " +
                     "(SELECT mt.meme_id FROM meme_tags mt JOIN tags t ON t.id = mt.tag_id " +
-                    "WHERE t.name LIKE ?))"
+                    "WHERE t.name LIKE ? ESCAPE '\\'))"
             )
-            val kw = "%$keyword%"
+            val kw = SqlLike.contains(keyword)
             params.add(kw)
             params.add(kw)
             params.add(kw)

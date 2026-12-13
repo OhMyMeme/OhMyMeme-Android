@@ -498,7 +498,9 @@ class MainActivity : AppCompatActivity() {
         clear.setOnClickListener { search.text.clear() }
         search.clearFocus()
         search.setOnFocusChangeListener { _, hasFocus ->
-            if (hasFocus && clipboardMode == "focus") pasteClipboardToSearch(replace = false)
+            if (hasFocus && clipboardMode == "focus" && !StoragePaths.isFirstRun(this)) {
+                pasteClipboardToSearch(replace = false)
+            }
         }
         search.addTextChangedListener(
             object : android.text.TextWatcher {
