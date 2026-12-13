@@ -56,6 +56,23 @@ class TypedPromptTest {
     }
 
     @Test
+    fun dashAndUnlistedPunctuationBreakKeyword() {
+        assertEquals("开心", TypedPrompt.tailKeyword("哈哈—开心"))
+        assertEquals("", TypedPrompt.tailKeyword("开心—"))
+        assertEquals("world", TypedPrompt.tailKeyword("hello…world"))
+    }
+
+    @Test
+    fun twelveCodePointsAreKeptWhole() {
+        val emoji = "\uD83D\uDE00"
+        val twelve = emoji.repeat(12)
+        assertEquals(twelve, TypedPrompt.tailKeyword(twelve))
+        val keyword = TypedPrompt.tailKeyword(emoji.repeat(13))
+        assertEquals(12, keyword.codePointCount(0, keyword.length))
+        assertEquals(twelve, keyword)
+    }
+
+    @Test
     fun likeWildcardsActAsBreaks() {
         assertEquals("off", TypedPrompt.tailKeyword("100%off"))
         assertEquals("包", TypedPrompt.tailKeyword("表情_包"))

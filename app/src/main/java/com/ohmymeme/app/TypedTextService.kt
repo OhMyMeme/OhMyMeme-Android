@@ -53,6 +53,9 @@ class TypedTextService : AccessibilityService() {
     private var imeCheckedAt = 0L
     private var emptyHideTask: Runnable? = null
     private var imeWatchTask: Runnable? = null
+
+    @Volatile
+    private var destroyed = false
     private var chatWindowId = -1
 
     override fun onServiceConnected() {
@@ -69,11 +72,25 @@ class TypedTextService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        destroyed = true
+        pendingQuery?.let { main.removeCallbacks(it) }
+        pendingQuery = null
+        cancelEmptyHide()
         hideOverlayNow()
         queryPool.shutdownNow()
         sendPool.shutdownNow()
         dragPool.shutdownNow()
         super.onDestroy()
+    }
+
+    /** 服务销毁后再提交任务会抛 RejectedExecutionException，统一在这里兜住 */
+    private fun submit(pool: java.util.concurrent.ExecutorService, block: () -> Unit) {
+        if (destroyed) return
+        try {
+            pool.execute(block)
+        } catch (ex: java.util.concurrent.RejectedExecutionException) {
+            android.util.Log.w(TAG, "task rejected: $ex")
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -271,7 +288,8 @@ class TypedTextService : AccessibilityService() {
         pendingQuery?.let { main.removeCallbacks(it) }
         val gen = ++generation
         val task = Runnable {
-            queryPool.execute { runQuery(target, keyword, gen) }
+            if (destroyed) return@Runnable
+            submit(queryPool) { runQuery(target, keyword, gen) }
         }
         pendingQuery = task
         main.postDelayed(task, QUERY_DELAY_MS)
@@ -302,7 +320,8 @@ class TypedTextService : AccessibilityService() {
     }
 
     private fun thumbOf(meme: Meme): Bitmap? = try {
-        Thumbnailer.getThumbBitmap(this, meme, OVERLAY_THUMB_PX)
+        // 共用 {hash}.webp 缓存，必须按默认尺寸生成，否则主网格会读到 54px 的模糊图
+        Thumbnailer.getThumbBitmap(this, meme)
     } catch (ex: Exception) {
         null
     }
@@ -335,6 +354,7 @@ class TypedTextService : AccessibilityService() {
                 pendingRecord = null
             }
             created.onClose = { hideOverlay("user-close") }
+            created.onAutoHide = { hideOverlay("auto-hide") }
             overlay = created
         }
         showingPkg = target.pkg
@@ -357,7 +377,7 @@ class TypedTextService : AccessibilityService() {
         if (payload == null) {
             toast(getString(R.string.overlay_drag_preparing))
             // 复制是 IO，放后台做，别在手势线程上同步拷贝
-            dragPool.execute { prepareDragFile(meme) }
+            submit(dragPool) { prepareDragFile(meme) }
             return
         }
         val label = meme.originalName.ifEmpty { meme.filename.substringBeforeLast('.') }
@@ -383,7 +403,7 @@ class TypedTextService : AccessibilityService() {
 
     private fun prepareDragFiles(items: List<SuggestionOverlay.Item>) {
         pruneDragPayloads(items)
-        dragPool.execute {
+        submit(dragPool) {
             for (item in items) {
                 if (dragPayloads.containsKey(dragKey(item.meme))) continue
                 prepareDragFile(item.meme)
@@ -425,13 +445,14 @@ class TypedTextService : AccessibilityService() {
 
     private fun sendByShare(target: TypedPrompt.Target, meme: Meme) {
         hideOverlay("share")
-        sendPool.execute {
+        submit(sendPool) {
+            if (destroyed) return@submit
             val shareFile: File
             val mime: String
             try {
                 val stor = Thumbnailer.findMemeFile(this, meme.filename) ?: run {
                     main.post { toast(getString(R.string.share_file_missing)) }
-                    return@execute
+                    return@submit
                 }
                 val processed = MemeCopyProcessor.process(this, stor)
                 shareFile = processed?.file
@@ -440,13 +461,13 @@ class TypedTextService : AccessibilityService() {
             } catch (ex: Exception) {
                 android.util.Log.w(TAG, "prepare share failed: $ex")
                 main.post { toast(getString(R.string.share_failed)) }
-                return@execute
+                return@submit
             }
             val uri = try {
                 FileProvider.getUriForFile(this, "$packageName.fileprovider", shareFile)
             } catch (ex: Exception) {
                 main.post { toast(getString(R.string.share_failed)) }
-                return@execute
+                return@submit
             }
             main.post {
                 val send = Intent(Intent.ACTION_SEND).apply {
@@ -481,7 +502,7 @@ class TypedTextService : AccessibilityService() {
 
     private fun recordUse(meme: Meme) {
         if (!ConfigStore.get(this).optBoolean("record_recent_use", true)) return
-        sendPool.execute {
+        submit(sendPool) {
             try {
                 MemeDb.get(this).recordUse(meme.id)
             } catch (ex: Exception) {
@@ -579,7 +600,6 @@ class TypedTextService : AccessibilityService() {
         private const val SUGGEST_LIMIT = 12
         private const val MAX_SLOTS = 3
         private const val IME_WATCH_MS = 350L
-        private const val OVERLAY_THUMB_PX = 54
         private const val OVERLAY_DIR = "overlay"
         private const val INPUT_BAR_DP = 56
         private const val IME_CACHE_MS = 5000L

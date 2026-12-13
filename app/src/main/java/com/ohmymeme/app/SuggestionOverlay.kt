@@ -39,6 +39,7 @@ class SuggestionOverlay(private val context: Context) {
     var onDragEnded: ((Boolean) -> Unit)? = null
     var onHidden: (() -> Unit)? = null
     var onClose: (() -> Unit)? = null
+    var onAutoHide: (() -> Unit)? = null
 
     var isShowing = false
         private set
@@ -50,6 +51,8 @@ class SuggestionOverlay(private val context: Context) {
 
     private var dragEnabled = false
     private var dragSource: View? = null
+    private var interactionsLocked = false
+    private var pendingRemoval: View? = null
     private var container: FrameLayout? = null
     private var contentHost: FrameLayout? = null
     private var titleView: TextView? = null
@@ -100,13 +103,22 @@ class SuggestionOverlay(private val context: Context) {
         if (old != null) {
             if (fresh) {
                 host.removeView(old)
+                interactionsLocked = false
             } else {
+                // 交叉溶解期间先屏蔽操作，避免点到已透明的新列表
+                interactionsLocked = true
                 newScroll.animate()
                     .alpha(1f)
                     .setDuration(CROSS_FADE_MS)
-                    .withEndAction { host.removeView(old) }
+                    .withEndAction {
+                        interactionsLocked = false
+                        // 拖拽进行中不能移除源单元，否则收不到 DRAG_ENDED
+                        if (dragSource != null) pendingRemoval = old else host.removeView(old)
+                    }
                     .start()
             }
+        } else {
+            interactionsLocked = false
         }
 
         val p = params ?: buildParams().also { params = it }
@@ -143,6 +155,7 @@ class SuggestionOverlay(private val context: Context) {
     fun hide() {
         if (!isShowing) return
         isShowing = false
+        pendingRemoval = null
         cancelAutoHide()
         widthAnimator?.cancel()
         val root = container ?: return
@@ -172,6 +185,7 @@ class SuggestionOverlay(private val context: Context) {
     fun dismissImmediately() {
         cancelAutoHide()
         isShowing = false
+        pendingRemoval = null
         removeTask?.let { handler.removeCallbacks(it) }
         removeTask = null
         widthAnimator?.cancel()
@@ -311,14 +325,24 @@ class SuggestionOverlay(private val context: Context) {
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         )
+        cell.setOnClickListener { onItemTap?.invoke(item.meme) }
         if (dragEnabled) {
             cell.setOnDragListener { view, event ->
-                // DRAG_ENDED 会分发给窗内所有关心拖拽的视图，只有发起拖拽的那个才算数
-                if (event.action == DragEvent.ACTION_DRAG_ENDED && view === dragSource) {
-                    dragSource = null
-                    onDragEnded?.invoke(event.result)
+                when (event.action) {
+                    DragEvent.ACTION_DRAG_STARTED -> true
+                    // 拖回浮窗松手不算发送成功
+                    DragEvent.ACTION_DROP -> false
+                    DragEvent.ACTION_DRAG_ENDED -> {
+                        // DRAG_ENDED 会分发给窗内所有关心拖拽的视图，只有发起拖拽的那个才算数
+                        if (view === dragSource) {
+                            dragSource = null
+                            removePendingRemoval()
+                            onDragEnded?.invoke(event.result)
+                        }
+                        true
+                    }
+                    else -> true
                 }
-                true
             }
         }
         attachTouch(cell, item)
@@ -368,7 +392,7 @@ class SuggestionOverlay(private val context: Context) {
                         if (hypot(dx, dy) > dragSlop) {
                             moved = true
                             view.animate().scaleX(1f).scaleY(1f).setDuration(70).start()
-                            if (dragEnabled && abs(dy) >= abs(dx)) {
+                            if (!interactionsLocked && dragEnabled && abs(dy) >= abs(dx)) {
                                 dragSource = view
                                 onItemDrag?.invoke(view, item.meme)
                             }
@@ -378,13 +402,15 @@ class SuggestionOverlay(private val context: Context) {
 
                 MotionEvent.ACTION_UP -> {
                     view.animate().scaleX(1f).scaleY(1f).setDuration(100).start()
-                    if (!moved) onItemTap?.invoke(item.meme)
+                    // performClick 同时覆盖触摸与无障碍点击
+                    if (!moved && !interactionsLocked) view.performClick()
                     scheduleAutoHide()
                 }
 
                 MotionEvent.ACTION_CANCEL -> {
                     view.animate().scaleX(1f).scaleY(1f).setDuration(90).start()
-                    scheduleAutoHide()
+                    // 拖拽接管触摸后不重启自动隐藏，等 DRAG_ENDED 再收
+                    if (dragSource !== view) scheduleAutoHide()
                 }
             }
             true
@@ -421,10 +447,19 @@ class SuggestionOverlay(private val context: Context) {
     private fun scheduleAutoHide() {
         cancelAutoHide()
         val task = Runnable {
-            if (isShowing) hide()
+            if (!isShowing) return@Runnable
+            // 交给服务收起，顺带作废还没跑完的查询
+            val autoHide = onAutoHide
+            if (autoHide != null) autoHide() else hide()
         }
         hideTask = task
         handler.postDelayed(task, AUTO_HIDE_MS)
+    }
+
+    private fun removePendingRemoval() {
+        val pending = pendingRemoval ?: return
+        pendingRemoval = null
+        if (pending.parent != null) contentHost?.removeView(pending)
     }
 
     private fun cancelAutoHide() {

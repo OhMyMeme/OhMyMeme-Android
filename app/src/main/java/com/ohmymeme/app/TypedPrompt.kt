@@ -34,14 +34,25 @@ object TypedPrompt {
         while (start > 0 && !isBreak(trimmed[start - 1])) start--
         if (start >= trimmed.length) return ""
         var tail = trimmed.substring(start)
-        if (tail.length > KEYWORD_MAX) {
-            var from = tail.length - KEYWORD_MAX
-            // 不把代理对切一半，否则会留下孤立的高位代理
-            if (Character.isLowSurrogate(tail[from])) from--
-            tail = tail.substring(from)
+        // 按 Unicode 码点截断，12 个 emoji 或 12 个汉字都保留完整的 12 个字符
+        if (tail.codePointCount(0, tail.length) > KEYWORD_MAX) {
+            tail = tail.substring(tail.offsetByCodePoints(tail.length, -KEYWORD_MAX))
         }
         return tail
     }
 
-    private fun isBreak(c: Char): Boolean = c.isWhitespace() || BREAKS.indexOf(c) >= 0
+    private fun isBreak(c: Char): Boolean =
+        c.isWhitespace() || BREAKS.indexOf(c) >= 0 || isPunctuation(c)
+
+    /** Unicode 标点都算分隔符，覆盖破折号、省略号、书名号等未逐个列举的符号 */
+    private fun isPunctuation(c: Char): Boolean = when (Character.getType(c)) {
+        Character.CONNECTOR_PUNCTUATION.toInt(),
+        Character.DASH_PUNCTUATION.toInt(),
+        Character.START_PUNCTUATION.toInt(),
+        Character.END_PUNCTUATION.toInt(),
+        Character.INITIAL_QUOTE_PUNCTUATION.toInt(),
+        Character.FINAL_QUOTE_PUNCTUATION.toInt(),
+        Character.OTHER_PUNCTUATION.toInt() -> true
+        else -> false
+    }
 }

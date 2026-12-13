@@ -8,6 +8,7 @@
 - Android SDK 36（compileSdk / targetSdk），minSdk 28
 - 依赖用 `gradle/libs.versions.toml` 版本目录管理
 - 扫码连接二维码依赖 `com.journeyapps:zxing-android-embedded`（自带 Camera 权限与扫码 Activity，经 `ScanContract` 走 Activity Result API）
+- `AndroidManifest.xml` 还声明 `SYSTEM_ALERT_WINDOW`（悬浮联想浮窗）与 `TypedTextService` 无障碍服务（配置见 `res/xml/overlay_accessibility.xml`）；真机验证前需在系统设置手动授予「显示在其他应用上层」与无障碍服务，未授权时浮窗不会出现
 - `AndroidManifest.xml` 声明 `INTERNET` 与 `ACCESS_NETWORK_STATE`（后者供「移动网络时是否预取云端缩略图」判定，缺失时 `ConnectivityManager.activeNetwork` 抛 `SecurityException` 导致启动崩溃）
 
 ```bash

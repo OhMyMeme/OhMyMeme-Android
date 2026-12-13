@@ -96,6 +96,7 @@ Android/data/com.ohmymeme.app/
 ### 数据库（MemeDb.kt）
 - 7 表：`memes`/`tags`/`meme_tags`/`collections`/`meme_collections`/`favorites`/`recent_uses`，字段与桌面端 `database.py` 逐列一致
 - `PRAGMA`：`enableWriteAheadLogging()` 替代桌面端 `journal_mode=WAL`；外键依赖 ON DELETE CASCADE
+- 关键词 `LIKE` 经 `SqlLike` 转义并按字面匹配（search/count）
 - `getCollectionDepth` 在安卓上按 `pid == 0L` 判根（SQLite parent_id 无 NULL 时以 0 存储）
 - 列迁移：与桌面端相同的 `ALTER TABLE ... ADD COLUMN` 容错迁移
 - 单例：`MemeDb.get(context)`，用 `applicationContext` 防泄漏
@@ -228,7 +229,7 @@ Android/data/com.ohmymeme.app/
 ### 悬浮联想（输入框上方推荐）
 - **服务**：`TypedTextService` 只监听 QQ/微信/Telegram 的 `TYPE_VIEW_TEXT_CHANGED`（微信树被硬阻断但事件仍给全文）；`TypedPrompt.tailKeyword` 取尾部 12 字（空白/标点截断），180ms 防抖查 `MemeDb.search`，无命中直接隐藏；文本仅内存匹配不落盘
 - **浮窗**：`SuggestionOverlay`（`TYPE_APPLICATION_OVERLAY` + `FLAG_NOT_FOCUSABLE|FLAG_NOT_TOUCH_MODAL`，窗口 `WRAP_CONTENT` + `Gravity.END` 右对齐）不抢焦点；锚输入框上沿（否则输入法上沿 + 输入栏高度）；可见 1~3 列（按匹配数收缩，超出横向滑动），换列宽 180ms 动画、内容更新 100ms 交叉溶解，仅出现时做 200ms 上滑入场；仅聊天窗口离屏、文本为空或输入法收起时收起（文本清空延时 300ms）；单元移动超 8dp 即判定（竖向拖动、横向滚动），松手未移动即点击
-- **发送**：QQ 拖拽用 `cacheDir/overlay/` 文件的 FileProvider URI + `DRAG_FLAG_GLOBAL|GLOBAL_URI_READ`，`DRAG_ENDED.result` 为真才 `recordUse`；微信/Telegram 只接受点击 → `ACTION_SEND` + `setPackage`
+- **发送**：QQ 拖拽用 `cacheDir/overlay/` 文件的 FileProvider URI + `DRAG_FLAG_GLOBAL|GLOBAL_URI_READ`，`DRAG_ENDED.result` 为真才 `recordUse`，拖回浮窗不计；关闭/自动隐藏都经服务作废在途查询，交叉溶解期间屏蔽操作；微信/Telegram 只接受点击 → `ACTION_SEND` + `setPackage`
 - **配置**：`overlay_enabled` / `overlay_app_*`；manifest 声明 `SYSTEM_ALERT_WINDOW`；设置页「悬浮联想」含状态提示与「开启权限」
 
 ### 版本更新（UpdateChecker.kt）
@@ -350,10 +351,10 @@ Android/data/com.ohmymeme.app/
 - Logo 点击回主页：清 `activeTags`/`activeCollectionId`/搜索框并 `reloadData()`
 - 名称排序：`NameSorter`（数字感知 + 大小写不敏感，对齐桌面端 `_name_sort_key`）取代 SQL `ORDER BY name`
 - 列表排序切换：搜索框左侧两段式按钮（manifest 正/反向、名称 A-Z/Z-A），`sort_mode` 持久化到 `config.json`，全视图（全部/搜索/分组/标签/收藏/最近使用）生效，分组视图按分组子树清单序过滤成员
-- 顶栏云端传输进度：传输中显示「内圈 ↑↓ + 外圈进度环」（`TransferRingView` 自绘，files→bytes→不定进度，封顶 99%），空闲隐藏
+- 顶栏云端传输进度：`TransferRingView` 显示进度环（files→bytes→不定进度，封顶 99%），空闲隐藏
 - 移动网络缩略图门控：`cloud_thumb_mobile_data` 默认关，移动数据下跳过启动批量预取云端缩略图（滚动按需单图加载不受限）；manifest 声明 `ACCESS_NETWORK_STATE`
 - UI 视觉对齐桌面端 `style.css`：slate 色板、卡片 2dp 描边、按钮/input 4dp、弹窗 12dp 圆角（`AlertDialog.OhMyMeme` 用 `android:windowBackground=@drawable/bg_dialog` 给窗口圆角，否则露系统白角；按钮色走 `android:buttonBar*Style`（框架只认 android: 前缀）+ 兼容无前缀 appcompat，标题 `android:windowTitleStyle` 17sp 加粗单行）、菜单 8dp、状态栏/导航栏固定 `bg`、空状态插画+导入按钮、主按钮 `#1D4ED8`
-- 接收分享导入：MainActivity 声明 `ACTION_SEND`/`ACTION_SEND_MULTIPLE`（image/*）intent-filter，`onCreate`/`onNewIntent` 取 `EXTRA_STREAM` URI 列表直接 `doImport`
+- 接收分享导入：声明 `ACTION_SEND`/`ACTION_SEND_MULTIPLE`（image/*），`onCreate`/`onNewIntent` 取 `EXTRA_STREAM` 直接 `doImport`
 - 局域网互联：设置页「局域网互联」区块连接电脑端 `lan.py`，支持扫描发现/配对（发送设备信息待电脑端确认）/IP:端口 直连/拉取/上传/配置双向同步（弹窗确认）/密钥同步（电脑端 `allow_secret_config` 开关开启时动态显示，弹窗警告后同步）；拉取后同步分组（递归子集合）+ 标签
 - 「未分类」分组：顶栏胶囊显示未加入任何分组的表情（虚拟分组 `-4`，`MemeDb.search`/`count` 的 `uncategorizedOnly` 参数对应桌面端 `uncategorized_only`），计数 > 0 才显示、清零自动隐藏并退出视图；负数 id 使拖拽排序/长按分组菜单自动禁用；`CloudSync` 清单仅遍历真实 `collections` 表不受影响；设置页「显示『未分类』分组」开关（`show_uncategorized`，默认开，对齐桌面端 `config.py`/`settings.html`）
 - 控制中心快捷按钮：`QuickTileService`（`TileService`，manifest 声明 `BIND_QUICK_SETTINGS_TILE` + `quick_settings_tile.xml` 磁贴图标 `ic_qs_tile`），`onClick` 打开 MainActivity（锁屏先 `unlockAndRun`）；设置页「快捷开关」区块 + 「添加到控制中心」按钮弹添加指引（系统磁贴需用户在快捷设置编辑面板手动添加）
