@@ -212,9 +212,21 @@ class MainActivity : AppCompatActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (!hasFocus) return
-        // 系统悬浮窗/分屏可能不回调 onResume，窗口重新聚焦时也要读取
-        if (clipboardMode == "foreground") consumeForegroundPaste()
+        if (!hasFocus) {
+            pendingForegroundPaste = false
+            return
+        }
+        if (pendingForegroundPaste) consumeForegroundPaste()
+    }
+
+    override fun onTopResumedActivityChanged(isTopResumed: Boolean) {
+        super.onTopResumedActivityChanged(isTopResumed)
+        if (!isTopResumed) return
+        // 系统悬浮窗中切换焦点可能只回调 top-resumed，不回调 onResume
+        if (clipboardMode == "foreground" && !StoragePaths.isFirstRun(this)) {
+            pendingForegroundPaste = true
+            window.decorView.post { if (hasWindowFocus()) consumeForegroundPaste() }
+        }
     }
 
     /** 应用回到前台时按配置读取一次剪贴板；Android 10+ 需窗口获得焦点后才能读 */
