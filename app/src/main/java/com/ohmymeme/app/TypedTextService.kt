@@ -405,6 +405,15 @@ class TypedTextService : AccessibilityService() {
             submit(dragPool) { prepareDragFile(meme) }
             return
         }
+        // ColorOS 等 ROM 不会把 DRAG_FLAG_GLOBAL_URI_READ 转成落地应用的临时授权，显式补一次
+        val targetPkg = showingPkg.ifEmpty { showingTarget?.pkg.orEmpty() }
+        if (targetPkg.isNotEmpty()) {
+            try {
+                grantUriPermission(targetPkg, payload.uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (ex: Exception) {
+                android.util.Log.w(TAG, "grant uri permission failed: $ex")
+            }
+        }
         val label = meme.originalName.ifEmpty { meme.filename.substringBeforeLast('.') }
         val clip = ClipData.newUri(contentResolver, label, payload.uri)
         val started = try {
