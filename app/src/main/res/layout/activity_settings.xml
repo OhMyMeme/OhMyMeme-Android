@@ -1730,6 +1730,7 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
+                    android:labelFor="@id/sw_overlay_tim"
                     android:text="@string/overlay_app_tim"
                     android:textColor="@color/fg_secondary"
                     android:textSize="12.5sp" />

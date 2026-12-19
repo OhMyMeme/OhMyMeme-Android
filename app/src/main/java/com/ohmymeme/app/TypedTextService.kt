@@ -48,6 +48,7 @@ class TypedTextService : AccessibilityService() {
     private class DragPayload(val uri: Uri, val file: File)
 
     private val dragPayloads = ConcurrentHashMap<String, DragPayload>()
+    private val revokeTasks = HashMap<String, Runnable>()
     private var pendingRecord: Meme? = null
     private var inputTop = -1
     private var imePackages: Set<String> = emptySet()
@@ -371,6 +372,19 @@ class TypedTextService : AccessibilityService() {
                 val dragged = pendingRecord
                 android.util.Log.d(TAG, "drag ended result=$sent")
                 hideOverlay("drag-ended")
+                if (dragged != null) {
+                    val key = dragKey(dragged)
+                    val payload = dragPayloads[key]
+                    if (payload != null) {
+                        if (sent) {
+                            // 落地应用在 DRAG_ENDED 之后才异步读取 URI，延迟撤销避免读到一半被收回
+                            scheduleDragRevoke(key, payload.uri, DRAG_REVOKE_DELAY_MS)
+                        } else {
+                            cancelDragRevoke(key)
+                            revokeDragUri(payload.uri)
+                        }
+                    }
+                }
                 if (sent && dragged != null) recordUse(dragged)
             }
             created.onHidden = {
@@ -397,19 +411,46 @@ class TypedTextService : AccessibilityService() {
 
     private fun dragKey(meme: Meme): String = "${meme.id}:${meme.fileHash}"
 
+    private fun cancelDragRevoke(key: String) {
+        revokeTasks.remove(key)?.let { main.removeCallbacks(it) }
+    }
+
+    private fun revokeDragUri(uri: Uri) {
+        try {
+            revokeUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            android.util.Log.d(TAG, "revoke drag read")
+        } catch (ex: Exception) {
+            android.util.Log.w(TAG, "revoke uri permission failed: $ex")
+        }
+    }
+
+    /** 延迟撤销给落地应用的读权限；同一载荷再次拖动会取消旧任务并重新授权 */
+    private fun scheduleDragRevoke(key: String, uri: Uri, delayMs: Long) {
+        cancelDragRevoke(key)
+        val task = Runnable {
+            revokeTasks.remove(key)
+            revokeDragUri(uri)
+        }
+        revokeTasks[key] = task
+        main.postDelayed(task, delayMs)
+    }
+
     private fun startDrag(cell: View, meme: Meme) {
-        val payload = dragPayloads[dragKey(meme)]
+        val key = dragKey(meme)
+        val payload = dragPayloads[key]
         if (payload == null) {
             toast(getString(R.string.overlay_drag_preparing))
             // 复制是 IO，放后台做，别在手势线程上同步拷贝
             submit(dragPool) { prepareDragFile(meme) }
             return
         }
+        cancelDragRevoke(key)
         // ColorOS 等 ROM 不会把 DRAG_FLAG_GLOBAL_URI_READ 转成落地应用的临时授权，显式补一次
         val targetPkg = showingPkg.ifEmpty { showingTarget?.pkg.orEmpty() }
         if (targetPkg.isNotEmpty()) {
             try {
                 grantUriPermission(targetPkg, payload.uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                android.util.Log.d(TAG, "grant drag read pkg=$targetPkg")
             } catch (ex: Exception) {
                 android.util.Log.w(TAG, "grant uri permission failed: $ex")
             }
@@ -429,6 +470,7 @@ class TypedTextService : AccessibilityService() {
         }
         android.util.Log.d(TAG, "start drag meme=${meme.id} started=$started")
         if (!started) {
+            revokeDragUri(payload.uri)
             toast(getString(R.string.overlay_drag_unsupported))
             return
         }
@@ -451,6 +493,8 @@ class TypedTextService : AccessibilityService() {
         for (key in dragPayloads.keys) {
             if (key in keep) continue
             val payload = dragPayloads.remove(key) ?: continue
+            cancelDragRevoke(key)
+            revokeDragUri(payload.uri)
             try {
                 payload.file.delete()
             } catch (ex: Exception) {
@@ -568,7 +612,11 @@ class TypedTextService : AccessibilityService() {
     }
 
     private fun clearOverlayCache() {
+        for (task in revokeTasks.values) main.removeCallbacks(task)
+        revokeTasks.clear()
+        val payloads = dragPayloads.values.toList()
         dragPayloads.clear()
+        for (payload in payloads) revokeDragUri(payload.uri)
         try {
             File(cacheDir, OVERLAY_DIR).listFiles()?.forEach { it.delete() }
         } catch (ex: Exception) {
@@ -638,6 +686,7 @@ class TypedTextService : AccessibilityService() {
         private const val INPUT_BAR_DP = 56
         private const val IME_CACHE_MS = 5000L
         private const val EMPTY_HIDE_MS = 300L
+        private const val DRAG_REVOKE_DELAY_MS = 5000L
         private const val SYSTEM_UI = "com.android.systemui"
 
         fun isEnabled(context: Context): Boolean {
