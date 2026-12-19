@@ -10,6 +10,7 @@
 - 扫码连接二维码依赖 `com.journeyapps:zxing-android-embedded`（自带 Camera 权限与扫码 Activity，经 `ScanContract` 走 Activity Result API）
 - `AndroidManifest.xml` 还声明 `SYSTEM_ALERT_WINDOW`（悬浮联想浮窗）与 `TypedTextService` 无障碍服务（配置见 `res/xml/overlay_accessibility.xml`）；真机验证前需在系统设置手动授予「显示在其他应用上层」与无障碍服务，未授权时浮窗不会出现
 - `AndroidManifest.xml` 声明 `INTERNET` 与 `ACCESS_NETWORK_STATE`（后者供「移动网络时是否预取云端缩略图」判定，缺失时 `ConnectivityManager.activeNetwork` 抛 `SecurityException` 导致启动崩溃）
+- 悬浮联想拖拽发送使用 FileProvider URI；ColorOS 等 ROM 下系统不会自动把 `DRAG_FLAG_GLOBAL_URI_READ` 派发给落地应用，`TypedTextService` 需在拖动前对当前目标包显式 `grantUriPermission`，修改该路径后需真机验证拖入 QQ/TIM 聊天窗口能正常发送
 
 ```bash
 ./gradlew :app:compileDebugKotlin   # 快速编译验证（约 12-19s）
@@ -80,8 +81,8 @@
 | `UpdateChecker.kt` | 版本更新检查（GitHub Releases + 24h TTL + 镜像下载） |
 | `SetupGuideActivity.kt` | 首次设置向导（5 步） |
 | `QuickTileService.kt` | 控制中心快捷磁贴（TileService） |
-| `TypedTextService.kt` | 悬浮联想无障碍服务（白名单文本监听、浮窗生命周期、拖拽/分享分流） |
-| `SuggestionOverlay.kt` | 输入框上方推荐浮窗（右对齐 1~2 列、入场/交叉溶解/换列宽动画、手势判定） |
+| `TypedTextService.kt` | 悬浮联想无障碍服务（白名单：QQ/TIM/微信/Telegram；文本监听、浮窗生命周期、拖拽/分享分流） |
+| `SuggestionOverlay.kt` | 输入框上方推荐浮窗（右对齐 1~3 列、入场/交叉溶解/换列宽动画、手势判定） |
 | `TypedPrompt.kt` | 尾部关键词提取与目标应用能力表（纯 JVM，可单测） |
 | `res/drawable/ic_search_clear.xml` | 搜索框一键清空图标（两根细线垂直相交并整体旋转 45° 的 vector drawable） |
 

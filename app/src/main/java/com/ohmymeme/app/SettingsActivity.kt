@@ -266,6 +266,8 @@ class SettingsActivity : AppCompatActivity() {
             cfg.optBoolean("overlay_enabled", false)
         findViewById<SwitchMaterial>(R.id.sw_overlay_qq).isChecked =
             cfg.optBoolean("overlay_app_qq", true)
+        findViewById<SwitchMaterial>(R.id.sw_overlay_tim).isChecked =
+            cfg.optBoolean("overlay_app_tim", true)
         findViewById<SwitchMaterial>(R.id.sw_overlay_wechat).isChecked =
             cfg.optBoolean("overlay_app_wechat", true)
         findViewById<SwitchMaterial>(R.id.sw_overlay_telegram).isChecked =
@@ -276,6 +278,7 @@ class SettingsActivity : AppCompatActivity() {
         // 悬浮联想带权限引导，开关即时落盘，避免授予权限后忘点保存导致不生效
         bindOverlaySwitch(R.id.sw_overlay, "overlay_enabled", false)
         bindOverlaySwitch(R.id.sw_overlay_qq, "overlay_app_qq", true)
+        bindOverlaySwitch(R.id.sw_overlay_tim, "overlay_app_tim", true)
         bindOverlaySwitch(R.id.sw_overlay_wechat, "overlay_app_wechat", true)
         bindOverlaySwitch(R.id.sw_overlay_telegram, "overlay_app_telegram", true)
         findViewById<View>(R.id.btn_overlay_perm).setOnClickListener { requestOverlayPermission() }
@@ -1425,6 +1428,7 @@ class SettingsActivity : AppCompatActivity() {
         ConfigStore.set(this, "lan_secret", textOf(R.id.et_lan_secret))
         ConfigStore.set(this, "overlay_enabled", findViewById<SwitchMaterial>(R.id.sw_overlay).isChecked)
         ConfigStore.set(this, "overlay_app_qq", findViewById<SwitchMaterial>(R.id.sw_overlay_qq).isChecked)
+        ConfigStore.set(this, "overlay_app_tim", findViewById<SwitchMaterial>(R.id.sw_overlay_tim).isChecked)
         ConfigStore.set(this, "overlay_app_wechat", findViewById<SwitchMaterial>(R.id.sw_overlay_wechat).isChecked)
         ConfigStore.set(this, "overlay_app_telegram", findViewById<SwitchMaterial>(R.id.sw_overlay_telegram).isChecked)
 

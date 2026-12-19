@@ -393,9 +393,10 @@
     <string name="manage_added_to_collection">已将 %1$d 个表情加入分组：%2$s</string>
 
     <string name="overlay_title">悬浮联想</string>
-    <string name="overlay_hint">在聊天输入框上方悬浮推荐表情。QQ 支持把表情直接拖进聊天窗口发送；微信与 Telegram 的聊天窗口不接收图片拖放，点击后经分享面板发送。</string>
+    <string name="overlay_hint">在聊天输入框上方悬浮推荐表情。QQ 与 TIM 支持把表情直接拖进聊天窗口发送；微信与 Telegram 的聊天窗口不接收图片拖放，点击后经分享面板发送。</string>
     <string name="overlay_enabled">启用悬浮联想</string>
     <string name="overlay_app_qq">QQ</string>
+    <string name="overlay_app_tim">TIM</string>
     <string name="overlay_app_wechat">微信</string>
     <string name="overlay_app_telegram">Telegram</string>
     <string name="overlay_perm">开启权限</string>
@@ -406,7 +407,7 @@
     <string name="overlay_status_need_both">缺少悬浮窗与无障碍权限，点击「开启权限」依次授予</string>
     <string name="overlay_a11y_label">悬浮联想</string>
     <string name="overlay_a11y_summary">输入文字时在聊天窗口上方推荐表情</string>
-    <string name="overlay_a11y_desc">监听聊天输入框的文字变化，在上方显示表情推荐，可直接拖拽发送。只在 QQ、微信、Telegram 中生效；输入内容仅用于本机匹配，不会保存或上传。</string>
+    <string name="overlay_a11y_desc">监听聊天输入框的文字变化，在上方显示表情推荐，可直接拖拽发送。只在 QQ、TIM、微信、Telegram 中生效；输入内容仅用于本机匹配，不会保存或上传。</string>
     <string name="overlay_suggest_title">联想 · %1$s</string>
     <string name="overlay_hint_drag">拖拽</string>
     <string name="overlay_hint_tap">点击</string>

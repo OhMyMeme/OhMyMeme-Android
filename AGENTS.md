@@ -227,13 +227,13 @@ Android/data/com.ohmymeme.app/
 - `isOnMobileData` 经 `ConnectivityManager.activeNetwork` + `getNetworkCapabilities` 判 TRANSPORT_WIFI/CELLULAR；**必须声明 `android.permission.ACCESS_NETWORK_STATE`**（缺权限时该调用抛 `SecurityException`，会随 `onCreate` 直接崩溃）；方法内另捕获 `SecurityException` 按非移动网络降级（返回 false = 允许预取），保证启动不被网络状态查询中断
 
 ### 悬浮联想（输入框上方推荐）
-- **服务**：`TypedTextService` 只监听 QQ/微信/Telegram 的 `TYPE_VIEW_TEXT_CHANGED`（微信树被硬阻断但事件仍给全文）；`TypedPrompt.tailKeyword` 取尾部 12 字（空白/标点截断），180ms 防抖查 `MemeDb.search`，无命中直接隐藏；文本仅内存匹配不落盘
+- **服务**：`TypedTextService` 只监听 QQ/TIM/微信/Telegram 的 `TYPE_VIEW_TEXT_CHANGED`（微信树被硬阻断但事件仍给全文）；`TypedPrompt.tailKeyword` 取尾部 12 字（空白/标点截断），180ms 防抖查 `MemeDb.search`，无命中直接隐藏；文本仅内存匹配不落盘
 - **浮窗**：`SuggestionOverlay`（`TYPE_APPLICATION_OVERLAY` + `FLAG_NOT_FOCUSABLE|FLAG_NOT_TOUCH_MODAL`，窗口 `WRAP_CONTENT` + `Gravity.END` 右对齐）不抢焦点；锚输入框上沿（否则输入法上沿 + 输入栏高度）；可见 1~3 列（按匹配数收缩，超出横向滑动），换列宽 180ms 动画、内容更新 100ms 交叉溶解，仅出现时做 200ms 上滑入场；仅聊天窗口离屏、文本为空或输入法收起时收起（文本清空延时 300ms）；单元移动超 8dp 即判定（竖向拖动、横向滚动），松手未移动即点击
-- **发送**：QQ 拖拽用 `cacheDir/overlay/` 文件的 FileProvider URI + `DRAG_FLAG_GLOBAL|GLOBAL_URI_READ`，`DRAG_ENDED.result` 为真才 `recordUse`，拖回浮窗不计；关闭/自动隐藏都经服务作废在途查询，交叉溶解期间屏蔽操作；微信/Telegram 只接受点击 → `ACTION_SEND` + `setPackage`
+- **发送**：QQ/TIM 拖拽用 `cacheDir/overlay/` 文件的 FileProvider URI + `DRAG_FLAG_GLOBAL|GLOBAL_URI_READ`，显式 grantUriPermission（ColorOS 不派发），`DRAG_ENDED.result` 为真才 `recordUse`，拖回浮窗不计；关闭/自动隐藏都经服务作废在途查询，交叉溶解期间屏蔽操作；微信/Telegram 只接受点击 → `ACTION_SEND` + `setPackage`
 - **配置**：`overlay_enabled` / `overlay_app_*`；manifest 声明 `SYSTEM_ALERT_WINDOW`；设置页「悬浮联想」含状态提示与「开启权限」
 
 ### 版本更新（UpdateChecker.kt）
-- **启动自动检查（24h TTL）**：`shouldCheck`/`markChecked`（SharedPreferences `update_check`，发起即打点），距上次检查超 24h 才在启动后台自动查一次（首跑跳过），避免每次启动重复弹更新框；设置页手动检查不受 TTL 限制
+- **启动自动检查（24h）**：`shouldCheck`/`markChecked`（SharedPreferences `update_check`，发起即打点），距上次检查超 24h 才在启动后台自动查一次；设置页手动检查不受 TTL 限制
 - 桌面端 `updater.py` 迁移：`_parse_version` → `parseVersion`，`_pick_asset_url` → 遍历 assets 找 `.apk`
 - GitHub Releases API：`https://api.github.com/repos/OhMyMeme/OhMyMeme-Android/releases/latest`，repo 地址与桌面端不同（Android 仓库）
 - **两级回退**（对齐桌面端 `check_latest`）：先并发 `fetchFirst(GITHUB_LATEST)`（镜像+直连，`invokeAny`），404/失败时回退 `GITHUB_LIST`（`releases?per_page=5`）`pickHighestFromList` 取最高版本（无 `.apk` 资产时回退 release `html_url`）
