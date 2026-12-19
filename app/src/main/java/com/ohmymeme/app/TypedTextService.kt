@@ -28,7 +28,7 @@ import java.util.concurrent.Executors
 
 /**
  * 输入联想无障碍服务：监听白名单聊天应用的输入框文本变化，
- * 在输入框上方弹出表情推荐浮窗；QQ 可拖拽直发，其余应用点击走分享面板。
+ * 在输入框上方弹出表情推荐浮窗；QQ/TIM 可拖拽直发，其余应用点击走分享面板。
  * 输入文本只用于本地匹配，不落盘、不上传。
  */
 class TypedTextService : AccessibilityService() {
@@ -652,6 +652,7 @@ class TypedTextService : AccessibilityService() {
             if (!cfg.optBoolean("overlay_enabled", false)) return false
             return when (pkg) {
                 TypedPrompt.QQ -> cfg.optBoolean("overlay_app_qq", true)
+                TypedPrompt.TIM -> cfg.optBoolean("overlay_app_tim", true)
                 TypedPrompt.WECHAT -> cfg.optBoolean("overlay_app_wechat", true)
                 TypedPrompt.TELEGRAM -> cfg.optBoolean("overlay_app_telegram", true)
                 else -> false
