@@ -2,8 +2,10 @@ package com.ohmymeme.app
 
 import android.content.ContentValues
 import android.content.Context
+import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.os.Looper
+import java.io.File
 import java.text.Collator
 import java.util.Locale
 
@@ -183,12 +185,104 @@ class MemeDb(context: Context) {
         }
     }
 
-    /** 把 WAL 内容并入主库文件，供备份前拷贝出一致快照 */
+    /** 把 WAL 内容并入主库文件，供存储迁移前拷贝 */
     fun checkpoint() {
         try {
             db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null)?.use { it.moveToFirst() }
         } catch (e: Exception) {
             android.util.Log.w(TAG, "checkpoint failed: $e")
+        }
+    }
+
+    private data class SchemaObject(val type: String, val name: String, val sql: String)
+
+    /**
+     * 把当前数据库导出为独立一致的快照文件（包含 WAL 中已提交的数据），用于备份。
+     * 读取期间阻塞其他写者，保证各表来自同一时刻；输出为单文件，不含 -wal/-shm。
+     */
+    fun snapshotTo(outFile: File) {
+        outFile.delete()
+        val dest = SQLiteDatabase.openOrCreateDatabase(outFile, null)
+        var ok = false
+        try {
+            dest.rawQuery("PRAGMA journal_mode=DELETE", null)?.use { it.moveToFirst() }
+            dest.execSQL("PRAGMA foreign_keys=OFF")
+            dest.beginTransaction()
+            try {
+                db.beginTransactionNonExclusive()
+                try {
+                    val objects = ArrayList<SchemaObject>()
+                    db.rawQuery(
+                        "SELECT type, name, sql FROM sqlite_master " +
+                            "WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' " +
+                            "AND name != 'android_metadata'",
+                        null
+                    ).use { cur ->
+                        while (cur.moveToNext()) {
+                            objects.add(SchemaObject(cur.getString(0), cur.getString(1), cur.getString(2)))
+                        }
+                    }
+                    val tables = objects.filter { it.type == "table" }
+                    val rest = objects.filter { it.type != "table" }
+                    for (table in tables) dest.execSQL(table.sql)
+                    for (table in tables) copyTable(table.name, dest)
+                    copySequence(dest)
+                    for (obj in rest) dest.execSQL(obj.sql)
+                } finally {
+                    db.endTransaction()
+                }
+                dest.setTransactionSuccessful()
+            } finally {
+                dest.endTransaction()
+            }
+            ok = true
+        } finally {
+            dest.close()
+            if (!ok) outFile.delete()
+        }
+    }
+
+    private fun copyTable(table: String, dest: SQLiteDatabase) {
+        val columns = ArrayList<String>()
+        db.rawQuery("PRAGMA table_info(${quoteIdentifier(table)})", null).use { cur ->
+            while (cur.moveToNext()) columns.add(cur.getString(1))
+        }
+        if (columns.isEmpty()) return
+        val select = "SELECT " + columns.joinToString(",") { quoteIdentifier(it) } +
+            " FROM " + quoteIdentifier(table)
+        db.rawQuery(select, null).use { cur ->
+            while (cur.moveToNext()) {
+                val values = ContentValues(columns.size)
+                for (i in columns.indices) {
+                    when (cur.getType(i)) {
+                        Cursor.FIELD_TYPE_NULL -> values.putNull(columns[i])
+                        Cursor.FIELD_TYPE_INTEGER -> values.put(columns[i], cur.getLong(i))
+                        Cursor.FIELD_TYPE_FLOAT -> values.put(columns[i], cur.getDouble(i))
+                        Cursor.FIELD_TYPE_STRING -> values.put(columns[i], cur.getString(i))
+                        Cursor.FIELD_TYPE_BLOB -> values.put(columns[i], cur.getBlob(i))
+                    }
+                }
+                dest.insertOrThrow(table, null, values)
+            }
+        }
+    }
+
+    private fun quoteIdentifier(name: String): String = "\"" + name.replace("\"", "\"\"") + "\""
+
+    private fun copySequence(dest: SQLiteDatabase) {
+        val hasSequence = db.rawQuery(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sqlite_sequence' LIMIT 1",
+            null
+        ).use { it.moveToFirst() }
+        if (!hasSequence) return
+        dest.execSQL("DELETE FROM sqlite_sequence")
+        db.rawQuery("SELECT name, seq FROM sqlite_sequence", null).use { cur ->
+            while (cur.moveToNext()) {
+                dest.execSQL(
+                    "INSERT INTO sqlite_sequence(name, seq) VALUES(?,?)",
+                    arrayOf<Any>(cur.getString(0), cur.getLong(1))
+                )
+            }
         }
     }
 
@@ -319,12 +413,12 @@ class MemeDb(context: Context) {
 
     /** 合并历史重复分组并归一化根节点 parent_id，返回合并掉的重复行数 */
     fun repairDuplicateCollections(): Int {
-        val rows = loadCollectionRows()
-        val plan = CollectionRepair.plan(rows)
-        val hasZeroParent = rows.any { it.parentId == 0L }
-        if (!hasZeroParent && plan.duplicates.isEmpty()) return 0
+        var merged = 0
         db.beginTransaction()
         try {
+            val rows = loadCollectionRows()
+            val plan = CollectionRepair.plan(rows)
+            val hasZeroParent = rows.any { it.parentId == 0L }
             if (hasZeroParent) {
                 db.execSQL("UPDATE collections SET parent_id=NULL WHERE parent_id=0")
             }
@@ -345,14 +439,15 @@ class MemeDb(context: Context) {
                 )
                 db.execSQL("DELETE FROM collections WHERE id=?", arrayOf(dupId.toString()))
             }
+            merged = plan.duplicates.size
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
         }
-        if (plan.duplicates.isNotEmpty()) {
-            android.util.Log.d(TAG, "merged ${plan.duplicates.size} duplicate collections")
+        if (merged > 0) {
+            android.util.Log.d(TAG, "merged $merged duplicate collections")
         }
-        return plan.duplicates.size
+        return merged
     }
 
     fun addMeme(

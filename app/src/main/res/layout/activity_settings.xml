@@ -2030,6 +2030,17 @@
                 android:textColor="@color/fg"
                 android:textSize="12sp" />
 
+            <TextView
+                android:id="@+id/btn_restore_dedupe"
+                android:layout_width="match_parent"
+                android:layout_height="38dp"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/btn_secondary"
+                android:gravity="center"
+                android:text="@string/btn_restore_dedupe"
+                android:textColor="@color/fg"
+                android:textSize="12sp" />
+
             <View
                 android:layout_width="match_parent"
                 android:layout_height="1dp"

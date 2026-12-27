@@ -40,7 +40,7 @@ app/src/main/
     MemeGridAdapter.kt  # 表情网格，异步缩略图加载，按绑定令牌防错位；整理模式勾选态
     Meme.kt             # 数据模型（对应 memes 表，含 stego/fromStego 字段）
     MemeDb.kt           # SQLite 封装（7 表 + 索引 + 列迁移）
-    CollectionDedupe.kt # 分组查重（先备份、一次提示、设置页；prefs 键 collection_duplicates_prompted）
+    CollectionDedupe.kt # 分组查重（先备份、一次提示、设置页；串行执行，修复后复位）
     ConfigStore.kt      # JSON 配置（桌面端 config.py 字段 + 安卓专有 hide_from_gallery）
     CryptoUtil.kt       # Android Keystore AES-GCM 加解密
     StoragePaths.kt     # 路径解析（base/data/cache/thumbnails/db/config + SAF 树持久化 + 相册隐藏标记 applyGalleryVisibility）
@@ -56,10 +56,10 @@ app/src/main/
     GifStego.kt         # STG3 隐写检测 + 7 模式解码 + encode 写入（FULL/LZMA/WebP 候选）+ 自研 PNG 编码
     AndroidGifDecoder.kt# 设备端 WebP→RGBA（反预乘 alpha）
     Thumbnailer.kt      # 缩略图生成 {sha256}.webp（等比、原子写、质量可配）
-    StorageMigrator.kt  # 默认外部目录 ↔ 内部存储迁移（数据库/清单/cache/thumbnails，失败时尽力回滚并保留备份）
+    StorageMigrator.kt  # 默认外部目录 ↔ 内部存储迁移（数据库/清单/cache/thumbnails/backups，失败时尽力回滚并保留备份）
     MemeCopyProcessor.kt# 复制处理：分享前按 copy_resize_mode 仅改后缀为 GIF（默认）/ 缩放 WebP / 转 GIF / 转隐写 GIF；copy_avoid_webp 开关走 avoidWebp（静态 WebP→PNG/JPG，动图回退原图）
     WebpAnim.kt         # 动画 WebP 解析（RIFF/VP8X/ANIM/ANMF 子块）+ 帧包装，供 WebP→GIF
-    BackupManager.kt    # ZIP 备份/恢复（staging 校验防路径穿越）+ 分组查重自动备份
+    BackupManager.kt    # ZIP 备份/恢复（快照、防穿越）+ 查重备份保留 5 份可恢复
     CloudSync.kt        # 云端同步（FTP/S3/R2/WebDAV + meme-index.json 清单）+ 云端直接使用
     LanClient.kt        # 局域网互联客户端（UDP 发现 + TCP 握手 + AES-GCM 会话）
     TransferRingView.kt # 顶栏云端传输进度环（自绘轨道 + 进度弧/不定进度旋转）
@@ -85,12 +85,12 @@ Android/data/com.ohmymeme.app/
     ├── cache/                        ← 导入原图，命名 {sha256前16位}{ext}（默认位置）
     └── thumbnails/                   ← {sha256}.webp（默认位置，与桌面端同款）
 ```
-- 设置页可在默认外部目录（`Android/data/.../files`）与内部存储（`filesDir`）之间互转：复制 `memes.db`、`cloud-index.json`、`cache/`、`thumbnails/` 后切换并重开数据库；自定义 SAF 目录不支持互转
+- 设置页可在默认外部目录（`Android/data/.../files`）与内部存储（`filesDir`）之间互转：复制 `memes.db`、`cloud-index.json`、`cache/`、`thumbnails/`、`backups/` 后切换并重开数据库；自定义 SAF 目录不支持互转
 - 用户可在首次运行或设置页经 SAF（`ACTION_OPEN_DOCUMENT_TREE`）选择数据位置：
   - 选中后 `StoragePaths.persistDataTree` 取持久化读写权限并写入探针校验
   - `cache/` 与 `thumbnails/` 通过 `StorFile` 抽象读写（content URI / 真实路径双模式），共享目录在作用域存储下只能走 content URI
   - `memes.db` 与云端临时清单始终放在 `dataDir()`（真实路径，`KEY_DATA_DIR`），SAF 只存 `KEY_DATA_TREE`，切换时不清除 `KEY_DATA_DIR`
-  - 转移数据只拷贝 `cache`/`thumbnails` 两个子目录（绝不拷贝 memes.db），成功后删除源子树
+  - 转移数据只拷贝 `cache`/`thumbnails`/`backups` 三个子目录（绝不拷贝 memes.db），成功后删除源子树
 
 ## 关键实现细节
 
@@ -348,7 +348,7 @@ Android/data/com.ohmymeme.app/
 - 整理模式（多选批量操作）：顶栏整理图标进入，点击卡片勾选 + 底部操作栏「已选 n 项 / 全选 / 取消 / 批量删除 / 加入分组 / 打标签」（批量打标签为追加模式，单张仍覆盖），`MemeDb.deleteMemes` 单事务批量删 + 物理文件与缩略图清理；整理模式下拖拽 handle 始终可见可拖拽，tap=选中/handle=排序共存
 - 点击分享：卡片经 FileProvider 复制到 cache 后 `ACTION_SEND` 分享并 `recordUse`；分享前按「复制处理」模式处理
 - 复制处理：可选仅改后缀 GIF（默认）/ 缩放 WebP / 转 GIF / 转隐写 GIF，可避免 WebP（细节见上）
-- 备份与恢复（`BackupManager`）：备份导出单 ZIP（meta + DB（先 WAL checkpoint）+ config + cache + thumbnails）；恢复经 staging 解包校验（拒绝 `..`/绝对路径）后关库替换 DB/config 并双模迁移 cache/thumbnails，覆盖前确认，完成后回设置页刷新
+- 备份与恢复（`BackupManager`）：备份导出单 ZIP（meta + DB（SQLite 快照）+ config + cache + thumbnails）；恢复经 staging 解包校验（拒绝 `..`/绝对路径）后关库替换 DB/config 并双模迁移 cache/thumbnails，覆盖前确认，完成后回设置页刷新
 - Logo 点击回主页：清 `activeTags`/`activeCollectionId`/搜索框并 `reloadData()`
 - 名称排序：`NameSorter`（数字感知 + 大小写不敏感，对齐桌面端 `_name_sort_key`）取代 SQL `ORDER BY name`
 - 列表排序切换：搜索框左侧两段式按钮（manifest 正/反向、名称 A-Z/Z-A），`sort_mode` 持久化到 `config.json`，全视图（全部/搜索/分组/标签/收藏/最近使用）生效，分组视图按分组子树清单序过滤成员

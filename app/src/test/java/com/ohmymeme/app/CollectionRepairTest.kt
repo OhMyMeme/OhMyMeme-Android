@@ -143,4 +143,19 @@ class CollectionRepairTest {
         assertTrue(report.groups.isEmpty())
         assertEquals(0, report.extraRows)
     }
+
+    @Test
+    fun cyclicParentsStillKeepSmallestId() {
+        val plan = CollectionRepair.plan(
+            listOf(
+                row(1, "X", 2),
+                row(2, "Y", 1),
+                row(3, "X", 2),
+                row(4, "Y", 1)
+            )
+        )
+
+        assertEquals(mapOf(1L to 1L, 2L to 2L, 3L to 1L, 4L to 2L), plan.canonical)
+        assertEquals(listOf(3L, 4L), plan.duplicates)
+    }
 }

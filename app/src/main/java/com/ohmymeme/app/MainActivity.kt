@@ -192,8 +192,7 @@ class MainActivity : AppCompatActivity() {
         setupSyncTransfer()
         setupSwipeRefresh()
         ensureFirstRunSetup()
-        checkDuplicateCollectionsOnce()
-        autoSyncIfConfigured()
+        autoSyncIfConfigured { checkDuplicateCollectionsOnce() }
         startCloudDirect()
         autoUpdateIfDue()
         handleIncomingIntent(intent)
@@ -380,13 +379,19 @@ class MainActivity : AppCompatActivity() {
         doImport(uris)
     }
 
-    private fun autoSyncIfConfigured() {
-        if (StoragePaths.isFirstRun(this)) return
+    private fun autoSyncIfConfigured(onDone: (() -> Unit)? = null) {
+        if (StoragePaths.isFirstRun(this)) {
+            onDone?.invoke()
+            return
+        }
         val cfg = ConfigStore.get(this)
         val syncType = cfg.optString("sync_type", "")
         val autoFetch = cfg.optBoolean("sync_auto_fetch_index", false)
         val autoSync = cfg.optBoolean("sync_auto_sync", false)
-        if (syncType.isEmpty() || (!autoFetch && !autoSync)) return
+        if (syncType.isEmpty() || (!autoFetch && !autoSync)) {
+            onDone?.invoke()
+            return
+        }
         executor.execute {
             try {
                 if (autoSync) {
@@ -394,58 +399,92 @@ class MainActivity : AppCompatActivity() {
                 } else if (autoFetch) {
                     CloudSync.checkSyncStatus(this)
                 }
-                runOnUiThread { reloadData() }
+                runOnUiThread {
+                    reloadData()
+                    onDone?.invoke()
+                }
             } catch (e: Exception) {
-                runOnUiThread { toast(e.message ?: getString(R.string.sync_failed)) }
+                runOnUiThread {
+                    toast(e.message ?: getString(R.string.sync_failed))
+                    onDone?.invoke()
+                }
             }
         }
     }
 
-    /** 启动检测重复分组：先备份，再只提示用户一次；之后可在设置页「分组查重」手动处理 */
+    /** 自动同步之后检测重复分组：先备份，同一轮重复只提示一次；设置页可手动处理 */
     private fun checkDuplicateCollectionsOnce() {
-        if (StoragePaths.isFirstRun(this) || CollectionDedupe.wasPrompted(this)) return
-        executor.execute {
-            val report = try {
-                CollectionDedupe.scan(this)
-            } catch (e: Exception) {
-                android.util.Log.w(TAG, "duplicate collection scan failed: $e")
-                return@execute
-            }
-            if (report.groups.isEmpty()) return@execute
-            val backup = try {
-                CollectionDedupe.backup(this)
-            } catch (e: Exception) {
-                CollectionDedupe.markPrompted(this)
-                runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-                    AlertDialog.Builder(this)
-                        .setTitle(R.string.dedupe_prompt_title)
-                        .setMessage(getString(R.string.dedupe_backup_failed_hint, e.message ?: "error"))
-                        .setPositiveButton(R.string.ok, null)
-                        .show()
-                }
-                return@execute
-            }
-            CollectionDedupe.markPrompted(this)
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
-                AlertDialog.Builder(this)
-                    .setTitle(R.string.dedupe_prompt_title)
-                    .setMessage(CollectionDedupe.promptMessage(this, report, backup))
-                    .setPositiveButton(R.string.dedupe_repair_now) { _, _ ->
-                        repairDuplicateCollections()
+        if (StoragePaths.isFirstRun(this) || isFinishing || isDestroyed) return
+        if (!CollectionDedupe.claimStartupCheck()) return
+        val app = applicationContext
+        CollectionDedupe.execute {
+            var releasedByUi = false
+            try {
+                val alreadyPrompted = CollectionDedupe.wasPrompted(app)
+                val report = try {
+                    CollectionDedupe.scan(app)
+                } catch (e: Exception) {
+                    android.util.Log.w(TAG, "duplicate collection scan failed: $e")
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            toast(getString(R.string.dedupe_scan_failed, e.message ?: "error"))
+                        }
                     }
-                    .setNegativeButton(R.string.dedupe_repair_later, null)
-                    .show()
+                    return@execute
+                }
+                if (report.groups.isEmpty()) {
+                    if (alreadyPrompted) CollectionDedupe.clearPrompted(app)
+                    return@execute
+                }
+                if (alreadyPrompted) return@execute
+                val backup = try {
+                    CollectionDedupe.backup(app)
+                } catch (e: Exception) {
+                    releasedByUi = true
+                    runOnUiThread {
+                        try {
+                            if (isFinishing || isDestroyed) return@runOnUiThread
+                            AlertDialog.Builder(this)
+                                .setTitle(R.string.dedupe_prompt_title)
+                                .setMessage(getString(R.string.dedupe_backup_failed_hint, e.message ?: "error"))
+                                .setPositiveButton(R.string.ok, null)
+                                .show()
+                            CollectionDedupe.markPrompted(app)
+                        } finally {
+                            CollectionDedupe.releaseStartupCheck()
+                        }
+                    }
+                    return@execute
+                }
+                releasedByUi = true
+                runOnUiThread {
+                    try {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        AlertDialog.Builder(this)
+                            .setTitle(R.string.dedupe_prompt_title)
+                            .setMessage(CollectionDedupe.promptMessage(this, report, backup))
+                            .setPositiveButton(R.string.dedupe_repair_now) { _, _ ->
+                                repairDuplicateCollections()
+                            }
+                            .setNegativeButton(R.string.dedupe_repair_later, null)
+                            .show()
+                        CollectionDedupe.markPrompted(app)
+                    } finally {
+                        CollectionDedupe.releaseStartupCheck()
+                    }
+                }
+            } finally {
+                if (!releasedByUi) CollectionDedupe.releaseStartupCheck()
             }
         }
     }
 
     private fun repairDuplicateCollections() {
         toast(getString(R.string.dedupe_repair_running))
-        executor.execute {
+        val app = applicationContext
+        CollectionDedupe.execute {
             try {
-                val merged = CollectionDedupe.repair(this)
+                val merged = CollectionDedupe.repair(app)
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     toast(

@@ -15,7 +15,7 @@ object StorageMigrator {
     private const val TAG = "OhMyMeme/StorageMigrator"
     private const val RESERVE_BYTES = 8L * 1024 * 1024
     private val FILE_ENTRIES = listOf("memes.db", "memes.db-wal", "memes.db-shm", "cloud-index.json")
-    private val DIR_ENTRIES = listOf("cache", "thumbnails")
+    private val DIR_ENTRIES = listOf("cache", "thumbnails", "backups")
 
     private val gate = java.lang.Object()
 
