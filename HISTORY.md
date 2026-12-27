@@ -1,3 +1,29 @@
+# v0.7.2 — 悬浮联想支持 TIM + 分组去重与备份恢复
+
+## 新增
+
+- **悬浮联想支持 TIM** 
+
+    在悬浮联想中新增 TIM（`com.tencent.tim`）：聊天输入时监听输入框文本，命中后在输入框上方推荐；与 QQ 一致支持把表情拖拽直发聊天窗口，点击推荐时进入 TIM 自己的分享选择；设置页「悬浮联想」新增 TIM 分开关（默认开启，配置键 `overlay_app_tim`）；TIM 已在 OPPO PFDM00（Android 13 / TIM 4.1.0.4050）实机验证（@RhoPaper；PR #22）
+
+- **分组查重与自动备份**
+
+    启动时在自动同步完成后检测历史重复分组，发现重复先做 SQLite 一致快照备份到应用数据目录 `backups/`（`OhMyMeme-before-dedupe-*.zip`，保留最近 5 份）再弹出一次提示，可选择立即修复或稍后处理；修复在事务内合并重复分组，保留 id 最小的分组、迁移成员与子分组、自引用父级归一为根；提示标记在弹窗显示后写入、修复或查无重复后复位，后续再出现重复会重新提示；设置页新增「分组查重」，可手动检查、先备份再确认修复，也可按时间倒序选择并「恢复自动备份」（覆盖前确认），修复/恢复期间禁止误退出；自动备份纳入内部/外部存储迁移（@RhoPaper；PR #23；issue #11 @yhxglsa2016）
+
+## 修复
+
+- **云端同步产生重复分组** — `createCollection` 改为按「名称 + 父分组」复用已有分组（根节点兼容 `NULL` / `0`）、`addToCollection` 改为幂等，修复每次云端下载都给每个分组多插入一条重复记录、分组越同步越多（@RhoPaper；PR #23；issue #11 @yhxglsa2016）
+- **TIM 拖拽发送报 `Permission Denial`** — 拖拽前对当前目标应用显式 `grantUriPermission` 并延迟撤销，修复 ColorOS 等不派发全局拖拽 URI 读取权限的 ROM 上 TIM 接收拖拽表情失败的问题（@RhoPaper；PR #22）
+
+## 其他
+
+- **版本号** — versionCode 17 / versionName 0.7.2（@RhoPaper）
+- **测试** — 118 个单测通过（新增 `CollectionRepairTest` 14 例、`DedupeBackupTest` 3 例，`TypedPromptTest` 补充 TIM 断言）；`:app:lintDebug` 0 error（@RhoPaper；PR #22、#23）
+- **兼容性** — 悬浮联想支持 QQ / TIM / 微信 / Telegram，拖拽直发仅 QQ 与 TIM；自动备份保存在应用数据目录 `backups/`，保留最近 5 份，可在设置页「分组查重」恢复（@RhoPaper；PR #22、#23）
+- **已知范围** — 本次未包含 issue #11 中提到的两个独立同步问题（pull 不回写 `original_name`、远端移除成员不生效）（@RhoPaper；PR #23）
+- **贡献者** — 代码来自 @RhoPaper（PR #22、#23）；问题反馈 #11 来自 @yhxglsa2016
+- 更新 `README.md`、`AGENTS.md`、`CONTRIBUTING.md`（@RhoPaper）
+
 # v0.7.1 — 悬浮联想 + 剪贴板自动粘贴 + 搜索一键清空
 
 ## 新增
