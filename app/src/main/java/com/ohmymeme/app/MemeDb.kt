@@ -67,6 +67,59 @@ object NameSorter {
     }
 }
 
+/**
+ * 历史重复分组修复计划：按 (NOCASE 名称, 父分组) 归并，保留 id 最小的分组。
+ * SQLite 的 COLLATE NOCASE 只折叠 ASCII A-Z，这里保持一致；plan 只做内存计算，由 MemeDb 落库。
+ */
+object CollectionRepair {
+    data class Row(val id: Long, val name: String, val parentId: Long?)
+    data class Plan(val canonical: Map<Long, Long>, val duplicates: List<Long>)
+
+    fun plan(rows: List<Row>): Plan {
+        val byId = rows.associateBy { it.id }
+        val depthMemo = HashMap<Long, Int>()
+        val visiting = HashSet<Long>()
+        fun depthOf(id: Long): Int {
+            depthMemo[id]?.let { return it }
+            if (!visiting.add(id)) return 0
+            val parent = byId[id]?.parentId?.takeIf { it != 0L && it in byId }
+            val depth = if (parent == null) 0 else 1 + depthOf(parent)
+            visiting.remove(id)
+            depthMemo[id] = depth
+            return depth
+        }
+        val ordered = rows.sortedWith(compareBy<Row>({ depthOf(it.id) }, { it.id }))
+        val canonical = HashMap<Long, Long>()
+        val keepByKey = HashMap<Pair<Long?, String>, Long>()
+        val duplicates = ArrayList<Long>()
+        for (row in ordered) {
+            val rawParent = row.parentId?.takeIf { it != 0L }
+            val parent = when {
+                rawParent == null -> null
+                rawParent in byId -> canonical[rawParent] ?: rawParent
+                else -> rawParent
+            }
+            val key = parent to asciiLower(row.name)
+            val kept = keepByKey[key]
+            if (kept == null) {
+                keepByKey[key] = row.id
+                canonical[row.id] = row.id
+            } else {
+                canonical[row.id] = kept
+                duplicates.add(row.id)
+            }
+        }
+        duplicates.sort()
+        return Plan(canonical, duplicates)
+    }
+
+    private fun asciiLower(value: String): String {
+        val out = StringBuilder(value.length)
+        for (ch in value) out.append(if (ch in 'A'..'Z') (ch.code + 32).toChar() else ch)
+        return out.toString()
+    }
+}
+
 class MemeDb(context: Context) {
 
     private val db: SQLiteDatabase
@@ -200,6 +253,7 @@ class MemeDb(context: Context) {
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_recent_uses_at ON recent_uses(used_at)")
         migrateColumns()
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_memes_stego ON memes(stego_of_hash)")
+        repairDuplicateCollections()
     }
 
     private fun migrateColumns() {
@@ -221,6 +275,57 @@ class MemeDb(context: Context) {
             } catch (e: Exception) {
                 // 列已存在
             }
+        }
+    }
+
+    /** 修复历史遗留的重复分组：按 (name, parent_id) 合并到 id 最小的一条并迁移成员/子分组 */
+    private fun repairDuplicateCollections() {
+        val hasZeroParent = db.rawQuery(
+            "SELECT 1 FROM collections WHERE parent_id=0 LIMIT 1",
+            null
+        ).use { it.moveToFirst() }
+        val hasDuplicates = db.rawQuery(
+            "SELECT 1 FROM collections GROUP BY name COLLATE NOCASE, IFNULL(parent_id, 0) " +
+                "HAVING COUNT(*) > 1 LIMIT 1",
+            null
+        ).use { it.moveToFirst() }
+        if (!hasZeroParent && !hasDuplicates) return
+        db.beginTransaction()
+        try {
+            if (hasZeroParent) {
+                db.execSQL("UPDATE collections SET parent_id=NULL WHERE parent_id=0")
+            }
+            if (hasDuplicates) {
+                val rows = ArrayList<CollectionRepair.Row>()
+                db.rawQuery("SELECT id, name, parent_id FROM collections", null).use { cur ->
+                    while (cur.moveToNext()) {
+                        val parent = if (cur.isNull(2)) null else cur.getLong(2)
+                        rows.add(CollectionRepair.Row(cur.getLong(0), cur.getString(1), parent))
+                    }
+                }
+                val plan = CollectionRepair.plan(rows)
+                for (dupId in plan.duplicates) {
+                    val keepId = plan.canonical[dupId] ?: continue
+                    db.execSQL(
+                        "INSERT OR IGNORE INTO meme_collections (meme_id, collection_id, sort_order) " +
+                            "SELECT meme_id, ?, sort_order FROM meme_collections WHERE collection_id=?",
+                        arrayOf(keepId.toString(), dupId.toString())
+                    )
+                    db.execSQL(
+                        "UPDATE collections SET parent_id=? WHERE parent_id=?",
+                        arrayOf(keepId.toString(), dupId.toString())
+                    )
+                    db.execSQL(
+                        "DELETE FROM meme_collections WHERE collection_id=?",
+                        arrayOf(dupId.toString())
+                    )
+                    db.execSQL("DELETE FROM collections WHERE id=?", arrayOf(dupId.toString()))
+                }
+                android.util.Log.d(TAG, "merged ${plan.duplicates.size} duplicate collections")
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
         }
     }
 
@@ -399,24 +504,55 @@ class MemeDb(context: Context) {
     }
 
     fun createCollection(name: String, parentId: Long? = null): Long {
-        val values = ContentValues().apply {
-            put("name", name)
-            if (parentId != null) put("parent_id", parentId)
-        }
-        db.insert("collections", null, values)
-        db.rawQuery("SELECT id FROM collections WHERE name=?", arrayOf(name)).use { cur ->
-            return if (cur.moveToFirst()) cur.getLong(0) else -1L
+        val parent = parentId?.takeIf { it > 0 }
+        db.beginTransaction()
+        try {
+            val existing = findCollectionId(name, parent)
+            if (existing >= 0) {
+                db.setTransactionSuccessful()
+                return existing
+            }
+            val values = ContentValues().apply {
+                put("name", name)
+                if (parent != null) put("parent_id", parent)
+            }
+            val id = db.insert("collections", null, values)
+            db.setTransactionSuccessful()
+            return id
+        } finally {
+            db.endTransaction()
         }
     }
 
+    private fun findCollectionId(name: String, parentId: Long?): Long {
+        if (parentId != null) {
+            db.rawQuery(
+                "SELECT id FROM collections WHERE name=? AND parent_id=? ORDER BY id LIMIT 1",
+                arrayOf(name, parentId.toString())
+            ).use { cur ->
+                if (cur.moveToFirst()) return cur.getLong(0)
+            }
+        } else {
+            db.rawQuery(
+                "SELECT id FROM collections WHERE name=? AND (parent_id IS NULL OR parent_id=0) " +
+                    "ORDER BY id LIMIT 1",
+                arrayOf(name)
+            ).use { cur ->
+                if (cur.moveToFirst()) return cur.getLong(0)
+            }
+        }
+        return -1L
+    }
+
     fun addToCollection(memeId: Long, collectionId: Long) {
-        db.insert(
+        db.insertWithOnConflict(
             "meme_collections",
             null,
             ContentValues().apply {
                 put("meme_id", memeId)
                 put("collection_id", collectionId)
-            }
+            },
+            SQLiteDatabase.CONFLICT_IGNORE
         )
     }
 

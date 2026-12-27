@@ -97,8 +97,8 @@ Android/data/com.ohmymeme.app/
 - 7 表：`memes`/`tags`/`meme_tags`/`collections`/`meme_collections`/`favorites`/`recent_uses`，字段与桌面端 `database.py` 逐列一致
 - `PRAGMA`：`enableWriteAheadLogging()` 替代桌面端 `journal_mode=WAL`；外键依赖 ON DELETE CASCADE
 - 关键词 `LIKE` 经 `SqlLike` 转义并按字面匹配（search/count）
-- `getCollectionDepth` 在安卓上按 `pid == 0L` 判根（SQLite parent_id 无 NULL 时以 0 存储）
-- 列迁移：与桌面端相同的 `ALTER TABLE ... ADD COLUMN` 容错迁移
+- `getCollectionDepth` 按 `pid == 0L` 判根；`createCollection` 按 (name, parent) 复用，开库合并历史重复分组
+- 列迁移：同桌面端 `ALTER TABLE ... ADD COLUMN`
 - 单例：`MemeDb.get(context)`，用 `applicationContext` 防泄漏
 
 ### 配置（ConfigStore.kt）
