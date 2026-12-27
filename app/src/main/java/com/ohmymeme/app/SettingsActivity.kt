@@ -33,6 +33,8 @@ class SettingsActivity : AppCompatActivity() {
     private val TAG = "OhMyMeme/SettingsActivity"
     private var suppressManifestGuard = false
     private var usbPending = false
+    private var dedupeBusy = false
+    private var restoreBusy = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -48,6 +50,7 @@ class SettingsActivity : AppCompatActivity() {
         setupButtons()
         setupExportLogs()
         setupBackup()
+        setupDedupe()
         setupStorage()
         setupLan()
         setupQuickSettings()
@@ -83,6 +86,10 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun finishWithResult() {
+        if (dedupeBusy || restoreBusy) {
+            toast(getString(R.string.operation_running))
+            return
+        }
         setResult(RESULT_OK)
         finish()
     }
@@ -988,6 +995,108 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
+    private fun setupDedupe() {
+        findViewById<TextView>(R.id.btn_dedupe).setOnClickListener { startDuplicateCheck() }
+        findViewById<TextView>(R.id.btn_restore_dedupe).setOnClickListener { pickDedupeBackup() }
+    }
+
+    private fun pickDedupeBackup() {
+        val backups = BackupManager.dedupeBackups(this)
+        if (backups.isEmpty()) {
+            toast(getString(R.string.dedupe_restore_none))
+            return
+        }
+        val names = backups.map { it.name }.toTypedArray()
+        android.app.AlertDialog.Builder(this)
+            .setTitle(R.string.dedupe_restore_title)
+            .setItems(names) { _, which -> confirmRestoreFile(backups[which]) }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun startDuplicateCheck() {
+        val btn = findViewById<TextView>(R.id.btn_dedupe)
+        if (!btn.isEnabled) return
+        btn.isEnabled = false
+        btn.text = getString(R.string.dedupe_scan_running)
+        val app = applicationContext
+        CollectionDedupe.execute {
+            val report = try {
+                CollectionDedupe.scan(app)
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    resetDedupeButton(btn)
+                    toast(getString(R.string.dedupe_scan_failed, e.message ?: "error"))
+                }
+                return@execute
+            }
+            if (report.groups.isEmpty()) {
+                CollectionDedupe.clearPrompted(app)
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    resetDedupeButton(btn)
+                    toast(getString(R.string.dedupe_none))
+                }
+                return@execute
+            }
+            val backup = try {
+                CollectionDedupe.backup(app)
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    resetDedupeButton(btn)
+                    toast(getString(R.string.dedupe_backup_failed, e.message ?: "error"))
+                }
+                return@execute
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                resetDedupeButton(btn)
+                android.app.AlertDialog.Builder(this)
+                    .setTitle(R.string.dedupe_prompt_title)
+                    .setMessage(CollectionDedupe.promptMessage(this, report, backup))
+                    .setPositiveButton(R.string.dedupe_repair_now) { _, _ -> repairDuplicates(btn) }
+                    .setNegativeButton(R.string.cancel, null)
+                    .show()
+            }
+        }
+    }
+
+    private fun resetDedupeButton(btn: TextView) {
+        btn.isEnabled = true
+        btn.text = getString(R.string.btn_dedupe)
+    }
+
+    private fun repairDuplicates(btn: TextView) {
+        btn.isEnabled = false
+        btn.text = getString(R.string.dedupe_repair_running)
+        dedupeBusy = true
+        val app = applicationContext
+        CollectionDedupe.execute {
+            try {
+                val merged = CollectionDedupe.repair(app)
+                runOnUiThread {
+                    dedupeBusy = false
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    resetDedupeButton(btn)
+                    toast(
+                        if (merged > 0) getString(R.string.dedupe_repaired, merged)
+                        else getString(R.string.dedupe_none)
+                    )
+                    if (merged > 0) setResult(RESULT_OK)
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    dedupeBusy = false
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    resetDedupeButton(btn)
+                    toast(getString(R.string.dedupe_repair_failed, e.message ?: "error"))
+                }
+            }
+        }
+    }
+
     private fun runBackup(uri: Uri) {
         val btn = findViewById<TextView>(R.id.btn_backup)
         saveConfig()
@@ -1022,21 +1131,42 @@ class SettingsActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun confirmRestoreFile(file: File) {
+        android.app.AlertDialog.Builder(this)
+            .setTitle(R.string.restore_confirm_title)
+            .setMessage(getString(R.string.restore_confirm) + "\n\n" + file.name)
+            .setPositiveButton(getString(R.string.ok)) { _, _ -> runRestoreFile(file) }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
     private fun runRestore(uri: Uri) {
+        runRestoreTask {
+            val tmp = File(cacheDir, "restore_input_${System.nanoTime()}.zip")
+            try {
+                contentResolver.openInputStream(uri)?.use { inp ->
+                    tmp.outputStream().use { out -> inp.copyTo(out) }
+                } ?: throw IllegalStateException("openInputStream failed")
+                BackupManager.restore(this, tmp)
+            } finally {
+                tmp.delete()
+            }
+        }
+    }
+
+    private fun runRestoreFile(file: File) {
+        toast(getString(R.string.restore_running))
+        runRestoreTask { BackupManager.restore(this, file) }
+    }
+
+    private fun runRestoreTask(restore: () -> Unit) {
         val btn = findViewById<TextView>(R.id.btn_restore)
         btn.isEnabled = false
         btn.text = getString(R.string.restore_running)
+        restoreBusy = true
         Thread {
             try {
-                val tmp = File(cacheDir, "restore_input_${System.nanoTime()}.zip")
-                try {
-                    contentResolver.openInputStream(uri)?.use { inp ->
-                        tmp.outputStream().use { out -> inp.copyTo(out) }
-                    } ?: throw IllegalStateException("openInputStream failed")
-                    BackupManager.restore(this, tmp)
-                } finally {
-                    tmp.delete()
-                }
+                restore()
                 // 恢复会替换 config.json，先重载再按新配置维护 .nomedia；被索引过的图片需强制重扫
                 ConfigStore.reload(this)
                 Thumbnailer.migrateLegacy(this)
@@ -1044,6 +1174,7 @@ class SettingsActivity : AppCompatActivity() {
                 ThumbLoader.clear()
                 val galleryOk = StoragePaths.applyGalleryVisibility(this, forceRescan = true)
                 runOnUiThread {
+                    restoreBusy = false
                     btn.isEnabled = true
                     btn.text = getString(R.string.btn_restore)
                     loadConfig()
@@ -1054,6 +1185,7 @@ class SettingsActivity : AppCompatActivity() {
                 }
             } catch (e: Exception) {
                 runOnUiThread {
+                    restoreBusy = false
                     btn.isEnabled = true
                     btn.text = getString(R.string.btn_restore)
                     toast(getString(R.string.restore_failed, e.message ?: "error"))
