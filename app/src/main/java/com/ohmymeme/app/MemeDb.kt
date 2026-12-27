@@ -82,41 +82,31 @@ object CollectionRepair {
     }
 
     fun plan(rows: List<Row>): Plan {
-        val byId = rows.associateBy { it.id }
-        val depthMemo = HashMap<Long, Int>()
-        val visiting = HashSet<Long>()
-        fun depthOf(id: Long): Int {
-            depthMemo[id]?.let { return it }
-            if (!visiting.add(id)) return 0
-            val parent = byId[id]?.parentId?.takeIf { it != 0L && it in byId }
-            val depth = if (parent == null) 0 else 1 + depthOf(parent)
-            visiting.remove(id)
-            depthMemo[id] = depth
-            return depth
-        }
-        val ordered = rows.sortedWith(compareBy<Row>({ depthOf(it.id) }, { it.id }))
-        val canonical = HashMap<Long, Long>()
-        val keepByKey = HashMap<Pair<Long?, String>, Long>()
-        val duplicates = ArrayList<Long>()
-        for (row in ordered) {
-            val rawParent = row.parentId?.takeIf { it != 0L }
-            val parent = when {
-                rawParent == null -> null
-                rawParent in byId -> canonical[rawParent] ?: rawParent
-                else -> rawParent
+        val ordered = rows.sortedBy { it.id }
+        var canonical = ordered.associate { it.id to it.id }
+        var changed = true
+        var guard = ordered.size + 2
+        while (changed && guard-- > 0) {
+            changed = false
+            val keepByKey = HashMap<Pair<Long?, String>, Long>()
+            for (row in ordered) {
+                keepByKey.putIfAbsent(groupKey(row, canonical), row.id)
             }
-            val key = parent to asciiLower(row.name)
-            val kept = keepByKey[key]
-            if (kept == null) {
-                keepByKey[key] = row.id
-                canonical[row.id] = row.id
-            } else {
-                canonical[row.id] = kept
-                duplicates.add(row.id)
+            val next = HashMap<Long, Long>(ordered.size)
+            for (row in ordered) {
+                val keep = keepByKey[groupKey(row, canonical)] ?: row.id
+                next[row.id] = keep
+                if (keep != canonical[row.id]) changed = true
             }
+            canonical = next
         }
-        duplicates.sort()
+        val duplicates = ordered.map { it.id }.filter { canonical[it] != it }.sorted()
         return Plan(canonical, duplicates)
+    }
+
+    private fun groupKey(row: Row, canonical: Map<Long, Long>): Pair<Long?, String> {
+        val parent = row.parentId?.takeIf { it != 0L }?.let { canonical[it] ?: it }
+        return parent to asciiLower(row.name)
     }
 
     /** 只读汇总重复分组：groups 每个保留项一条，rows 为该组当前行数（含保留项） */
@@ -439,6 +429,7 @@ class MemeDb(context: Context) {
                 )
                 db.execSQL("DELETE FROM collections WHERE id=?", arrayOf(dupId.toString()))
             }
+            db.execSQL("UPDATE collections SET parent_id=NULL WHERE parent_id=id")
             merged = plan.duplicates.size
             db.setTransactionSuccessful()
         } finally {

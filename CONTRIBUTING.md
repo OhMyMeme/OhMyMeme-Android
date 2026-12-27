@@ -115,7 +115,7 @@ Android/data/com.ohmymeme.app/
 - `GifEncoderTest` / `GifStegoEncodeTest` / `WebpAnimTest` 等纯 JVM 单测覆盖自研编解码器（与 Pillow 跨边界逐字节验证）
 - `CloudDirectTest`（8 例）覆盖云端直接使用合并/差集/回填
 - `QqCacheImporterTest`（18 例）覆盖 QQ 缓存扫描/导入/转存
-- `CollectionRepairTest`（13 例）覆盖历史重复分组合并、重复组汇总与父级解析（同名同父/不同父、大小写、嵌套/循环父分组等）
+- `CollectionRepairTest`（14 例）覆盖历史重复分组合并、重复组汇总与父级解析（同名同父/不同父、大小写、嵌套/循环/自引用父分组等）
 - `DedupeBackupTest`（3 例）覆盖去重备份文件名占位、保留最近 5 份与恢复列表排序
 
 ## 桌面端参考

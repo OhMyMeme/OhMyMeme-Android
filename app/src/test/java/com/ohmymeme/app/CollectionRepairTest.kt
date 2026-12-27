@@ -158,4 +158,12 @@ class CollectionRepairTest {
         assertEquals(mapOf(1L to 1L, 2L to 2L, 3L to 1L, 4L to 2L), plan.canonical)
         assertEquals(listOf(3L, 4L), plan.duplicates)
     }
+
+    @Test
+    fun selfReferencingDuplicateGroupKeepsSmallestId() {
+        val plan = CollectionRepair.plan(listOf(row(1, "A", 2), row(2, "A", 2)))
+
+        assertEquals(mapOf(1L to 1L, 2L to 1L), plan.canonical)
+        assertEquals(listOf(2L), plan.duplicates)
+    }
 }
