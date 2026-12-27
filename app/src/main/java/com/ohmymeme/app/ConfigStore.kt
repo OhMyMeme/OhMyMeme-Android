@@ -86,6 +86,7 @@ object ConfigStore {
         "clipboard_paste_mode" to "off",
         "overlay_enabled" to false,
         "overlay_app_qq" to true,
+        "overlay_app_tim" to true,
         "overlay_app_wechat" to true,
         "overlay_app_telegram" to true
     )

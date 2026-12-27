@@ -6,6 +6,7 @@ package com.ohmymeme.app
  */
 object TypedPrompt {
     const val QQ = "com.tencent.mobileqq"
+    const val TIM = "com.tencent.tim"
     const val WECHAT = "com.tencent.mm"
     const val TELEGRAM = "org.telegram.messenger"
 
@@ -16,6 +17,7 @@ object TypedPrompt {
 
     fun targetOf(pkg: String): Target? = when (pkg) {
         QQ -> Target(QQ, "QQ", true)
+        TIM -> Target(TIM, "TIM", true)
         WECHAT -> Target(WECHAT, "微信", false)
         TELEGRAM -> Target(TELEGRAM, "Telegram", false)
         else -> null

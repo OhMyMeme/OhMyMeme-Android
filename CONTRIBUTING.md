@@ -10,6 +10,7 @@
 - 扫码连接二维码依赖 `com.journeyapps:zxing-android-embedded`（自带 Camera 权限与扫码 Activity，经 `ScanContract` 走 Activity Result API）
 - `AndroidManifest.xml` 还声明 `SYSTEM_ALERT_WINDOW`（悬浮联想浮窗）与 `TypedTextService` 无障碍服务（配置见 `res/xml/overlay_accessibility.xml`）；真机验证前需在系统设置手动授予「显示在其他应用上层」与无障碍服务，未授权时浮窗不会出现
 - `AndroidManifest.xml` 声明 `INTERNET` 与 `ACCESS_NETWORK_STATE`（后者供「移动网络时是否预取云端缩略图」判定，缺失时 `ConnectivityManager.activeNetwork` 抛 `SecurityException` 导致启动崩溃）
+- 悬浮联想拖拽发送使用 FileProvider URI；ColorOS 等 ROM 下系统不会自动把 `DRAG_FLAG_GLOBAL_URI_READ` 派发给落地应用，`TypedTextService` 需在拖动前对当前目标包显式 `grantUriPermission`，修改该路径后需真机验证拖入 QQ/TIM 聊天窗口能正常发送
 
 ```bash
 ./gradlew :app:compileDebugKotlin   # 快速编译验证（约 12-19s）
@@ -59,12 +60,13 @@
 | 文件 | 职责 |
 |------|------|
 | `MainActivity.kt` | 主界面：导入/刷新/搜索（剪贴板自动粘贴、一键清空）/网格/整理模式/拖拽/分享/云行下载 |
-| `SettingsActivity.kt` | 设置页：配置读写、缩略图质量、剪贴板粘贴模式、存储迁移、云端同步、局域网互联、备份、更新检查 |
-| `MemeDb.kt` | SQLite 封装（7 表 schema 与桌面端逐列一致 + 列迁移） |
+| `SettingsActivity.kt` | 设置页：配置读写、缩略图质量、剪贴板粘贴模式、存储迁移、云端同步、局域网互联、备份与自动备份恢复、更新检查 |
+| `MemeDb.kt` | SQLite 封装（7 表 schema 与桌面端逐列一致 + 列迁移 + 备份快照导出） |
+| `CollectionDedupe.kt` | 分组查重：单线程串行检测、修复前备份到应用数据目录 `backups/`、启动提示（处理后复位）、设置页手动修复 |
 | `ConfigStore.kt` | JSON 配置（DEFAULTS 与桌面端 `config.py` 一致），6 个密钥字段经 Keystore 加解密 |
 | `CryptoUtil.kt` | Android Keystore AES-GCM 加解密（硬件背书密钥） |
 | `StoragePaths.kt` | 路径解析（SAF 树持久化 + `.nomedia` 标记） |
-| `StorageMigrator.kt` | 默认外部目录与内部存储互转（数据库/清单/cache/thumbnails，staging + 失败时尽力回滚并保留备份） |
+| `StorageMigrator.kt` | 默认外部目录与内部存储互转（数据库/清单/cache/thumbnails/backups，staging + 失败时尽力回滚并保留备份） |
 | `StorFile.kt` | cache/thumbnails 统一文件句柄（content URI / 真实路径双模式） |
 | `MemeImporter.kt` | 导入管线：去重/魔数/20MiB-2560px 上限/隐写解码 |
 | `CacheScanner.kt` | 缓存扫描（文件名 + 哈希双重去重） |
@@ -76,12 +78,12 @@
 | `LanClient.kt` | 局域网互联客户端（UDP 发现 + TCP 握手 + AES-GCM 会话，协议逐字节对齐桌面端 `lan.py`） |
 | `TransferRingView.kt` | 顶栏云端传输进度环（自绘轨道 + 进度弧/不定进度动画） |
 | `QqCacheImporter.kt` + `ShizukuBridge.kt` | 手机 QQ 缓存扫描（Shizuku 远程 shell）+ 双栏可视化勾选导入/转存 |
-| `BackupManager.kt` | ZIP 备份/恢复（staging 校验防路径穿越） |
+| `BackupManager.kt` | ZIP 备份/恢复（SQLite 一致快照、staging 校验防路径穿越）+ 分组查重前自动备份（保留最近 5 份，设置页可列出恢复） |
 | `UpdateChecker.kt` | 版本更新检查（GitHub Releases + 24h TTL + 镜像下载） |
 | `SetupGuideActivity.kt` | 首次设置向导（5 步） |
 | `QuickTileService.kt` | 控制中心快捷磁贴（TileService） |
-| `TypedTextService.kt` | 悬浮联想无障碍服务（白名单文本监听、浮窗生命周期、拖拽/分享分流） |
-| `SuggestionOverlay.kt` | 输入框上方推荐浮窗（右对齐 1~2 列、入场/交叉溶解/换列宽动画、手势判定） |
+| `TypedTextService.kt` | 悬浮联想无障碍服务（白名单：QQ/TIM/微信/Telegram；文本监听、浮窗生命周期、拖拽/分享分流） |
+| `SuggestionOverlay.kt` | 输入框上方推荐浮窗（右对齐 1~3 列、入场/交叉溶解/换列宽动画、手势判定） |
 | `TypedPrompt.kt` | 尾部关键词提取与目标应用能力表（纯 JVM，可单测） |
 | `res/drawable/ic_search_clear.xml` | 搜索框一键清空图标（两根细线垂直相交并整体旋转 45° 的 vector drawable） |
 
@@ -113,6 +115,8 @@ Android/data/com.ohmymeme.app/
 - `GifEncoderTest` / `GifStegoEncodeTest` / `WebpAnimTest` 等纯 JVM 单测覆盖自研编解码器（与 Pillow 跨边界逐字节验证）
 - `CloudDirectTest`（8 例）覆盖云端直接使用合并/差集/回填
 - `QqCacheImporterTest`（18 例）覆盖 QQ 缓存扫描/导入/转存
+- `CollectionRepairTest`（14 例）覆盖历史重复分组合并、重复组汇总与父级解析（同名同父/不同父、大小写、嵌套/循环/自引用父分组等）
+- `DedupeBackupTest`（3 例）覆盖去重备份文件名占位、保留最近 5 份与恢复列表排序
 
 ## 桌面端参考
 

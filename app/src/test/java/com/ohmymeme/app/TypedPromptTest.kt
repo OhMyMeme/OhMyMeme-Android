@@ -89,6 +89,8 @@ class TypedPromptTest {
     fun targetCapabilitiesFollowVerifiedPlatformBehavior() {
         val qq = TypedPrompt.targetOf(TypedPrompt.QQ)
         assertTrue(qq != null && qq.canDrag)
+        val tim = TypedPrompt.targetOf(TypedPrompt.TIM)
+        assertTrue(tim != null && tim.canDrag)
         val wechat = TypedPrompt.targetOf(TypedPrompt.WECHAT)
         assertTrue(wechat != null && !wechat.canDrag)
         val telegram = TypedPrompt.targetOf(TypedPrompt.TELEGRAM)
@@ -99,6 +101,7 @@ class TypedPromptTest {
     @Test
     fun targetLabelsAreUserFacing() {
         assertEquals("QQ", TypedPrompt.targetOf(TypedPrompt.QQ)?.label)
+        assertEquals("TIM", TypedPrompt.targetOf(TypedPrompt.TIM)?.label)
         assertEquals("微信", TypedPrompt.targetOf(TypedPrompt.WECHAT)?.label)
         assertEquals("Telegram", TypedPrompt.targetOf(TypedPrompt.TELEGRAM)?.label)
         assertFalse(TypedPrompt.targetOf(TypedPrompt.QQ)?.label.isNullOrEmpty())
