@@ -48,6 +48,7 @@ class SettingsActivity : AppCompatActivity() {
         setupButtons()
         setupExportLogs()
         setupBackup()
+        setupDedupe()
         setupStorage()
         setupLan()
         setupQuickSettings()
@@ -986,6 +987,87 @@ class SettingsActivity : AppCompatActivity() {
             }
             restoreLauncher.launch(intent)
         }
+    }
+
+    private fun setupDedupe() {
+        findViewById<TextView>(R.id.btn_dedupe).setOnClickListener { startDuplicateCheck() }
+    }
+
+    private fun startDuplicateCheck() {
+        val btn = findViewById<TextView>(R.id.btn_dedupe)
+        if (!btn.isEnabled) return
+        btn.isEnabled = false
+        btn.text = getString(R.string.dedupe_scan_running)
+        Thread {
+            val report = try {
+                CollectionDedupe.scan(this)
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    resetDedupeButton(btn)
+                    toast(getString(R.string.dedupe_scan_failed, e.message ?: "error"))
+                }
+                return@Thread
+            }
+            if (report.groups.isEmpty()) {
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    resetDedupeButton(btn)
+                    toast(getString(R.string.dedupe_none))
+                }
+                return@Thread
+            }
+            val backup = try {
+                CollectionDedupe.backup(this)
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    resetDedupeButton(btn)
+                    toast(getString(R.string.dedupe_backup_failed, e.message ?: "error"))
+                }
+                return@Thread
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                resetDedupeButton(btn)
+                android.app.AlertDialog.Builder(this)
+                    .setTitle(R.string.dedupe_prompt_title)
+                    .setMessage(CollectionDedupe.promptMessage(this, report, backup))
+                    .setPositiveButton(R.string.dedupe_repair_now) { _, _ -> repairDuplicates(btn) }
+                    .setNegativeButton(R.string.cancel, null)
+                    .show()
+            }
+        }.start()
+    }
+
+    private fun resetDedupeButton(btn: TextView) {
+        btn.isEnabled = true
+        btn.text = getString(R.string.btn_dedupe)
+    }
+
+    private fun repairDuplicates(btn: TextView) {
+        btn.isEnabled = false
+        btn.text = getString(R.string.dedupe_repair_running)
+        Thread {
+            try {
+                val merged = CollectionDedupe.repair(this)
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    resetDedupeButton(btn)
+                    toast(
+                        if (merged > 0) getString(R.string.dedupe_repaired, merged)
+                        else getString(R.string.dedupe_none)
+                    )
+                    if (merged > 0) setResult(RESULT_OK)
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    resetDedupeButton(btn)
+                    toast(getString(R.string.dedupe_repair_failed, e.message ?: "error"))
+                }
+            }
+        }.start()
     }
 
     private fun runBackup(uri: Uri) {

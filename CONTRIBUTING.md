@@ -62,6 +62,7 @@
 | `MainActivity.kt` | 主界面：导入/刷新/搜索（剪贴板自动粘贴、一键清空）/网格/整理模式/拖拽/分享/云行下载 |
 | `SettingsActivity.kt` | 设置页：配置读写、缩略图质量、剪贴板粘贴模式、存储迁移、云端同步、局域网互联、备份、更新检查 |
 | `MemeDb.kt` | SQLite 封装（7 表 schema 与桌面端逐列一致 + 列迁移） |
+| `CollectionDedupe.kt` | 分组查重：检测、修复前备份到应用数据目录 `backups/`、启动一次性提示、设置页手动修复 |
 | `ConfigStore.kt` | JSON 配置（DEFAULTS 与桌面端 `config.py` 一致），6 个密钥字段经 Keystore 加解密 |
 | `CryptoUtil.kt` | Android Keystore AES-GCM 加解密（硬件背书密钥） |
 | `StoragePaths.kt` | 路径解析（SAF 树持久化 + `.nomedia` 标记） |
@@ -77,7 +78,7 @@
 | `LanClient.kt` | 局域网互联客户端（UDP 发现 + TCP 握手 + AES-GCM 会话，协议逐字节对齐桌面端 `lan.py`） |
 | `TransferRingView.kt` | 顶栏云端传输进度环（自绘轨道 + 进度弧/不定进度动画） |
 | `QqCacheImporter.kt` + `ShizukuBridge.kt` | 手机 QQ 缓存扫描（Shizuku 远程 shell）+ 双栏可视化勾选导入/转存 |
-| `BackupManager.kt` | ZIP 备份/恢复（staging 校验防路径穿越） |
+| `BackupManager.kt` | ZIP 备份/恢复（staging 校验防路径穿越）+ 分组查重前自动备份 |
 | `UpdateChecker.kt` | 版本更新检查（GitHub Releases + 24h TTL + 镜像下载） |
 | `SetupGuideActivity.kt` | 首次设置向导（5 步） |
 | `QuickTileService.kt` | 控制中心快捷磁贴（TileService） |
@@ -114,7 +115,7 @@ Android/data/com.ohmymeme.app/
 - `GifEncoderTest` / `GifStegoEncodeTest` / `WebpAnimTest` 等纯 JVM 单测覆盖自研编解码器（与 Pillow 跨边界逐字节验证）
 - `CloudDirectTest`（8 例）覆盖云端直接使用合并/差集/回填
 - `QqCacheImporterTest`（18 例）覆盖 QQ 缓存扫描/导入/转存
-- `CollectionRepairTest`（9 例）覆盖历史重复分组合并（同名同父/不同父、大小写、嵌套父分组等）
+- `CollectionRepairTest`（12 例）覆盖历史重复分组合并、重复组汇总与父级解析（同名同父/不同父、大小写、嵌套父分组等）
 
 ## 桌面端参考
 

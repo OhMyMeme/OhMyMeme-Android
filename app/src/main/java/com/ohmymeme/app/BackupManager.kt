@@ -4,6 +4,9 @@ import android.content.Context
 import java.io.File
 import java.io.IOException
 import java.io.OutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -61,6 +64,25 @@ object BackupManager {
             }
         }
         return stats
+    }
+
+    /** 分组查重修复前的自动备份，写入 dataDir/backups 并返回备份文件 */
+    fun backupBeforeDedupe(context: Context): File {
+        val dir = File(StoragePaths.dataDir(context), "backups").apply { mkdirs() }
+        val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+        var out = File(dir, "OhMyMeme-before-dedupe-$stamp.zip")
+        var index = 1
+        while (out.exists()) {
+            out = File(dir, "OhMyMeme-before-dedupe-$stamp-$index.zip")
+            index++
+        }
+        try {
+            out.outputStream().use { backup(context, it) }
+        } catch (e: Exception) {
+            out.delete()
+            throw e
+        }
+        return out
     }
 
     fun restore(context: Context, src: File): Stats {

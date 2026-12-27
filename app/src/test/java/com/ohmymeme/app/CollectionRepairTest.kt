@@ -103,4 +103,44 @@ class CollectionRepairTest {
         assertTrue(plan.canonical.isEmpty())
         assertTrue(plan.duplicates.isEmpty())
     }
+
+    @Test
+    fun reportListsDuplicateGroupsAndExtraRowCount() {
+        val report = CollectionRepair.report(
+            listOf(row(1, "A"), row(2, "A"), row(3, "B"), row(4, "B"), row(5, "B"))
+        )
+
+        assertEquals(3, report.extraRows)
+        assertEquals(
+            listOf(
+                CollectionRepair.DuplicateGroup("A", null, 2),
+                CollectionRepair.DuplicateGroup("B", null, 3)
+            ),
+            report.groups
+        )
+    }
+
+    @Test
+    fun reportResolvesParentNameThroughCanonicalParent() {
+        val report = CollectionRepair.report(
+            listOf(row(1, "P"), row(2, "P"), row(3, "C", 1), row(4, "C", 2))
+        )
+
+        assertEquals(2, report.extraRows)
+        assertEquals(
+            listOf(
+                CollectionRepair.DuplicateGroup("P", null, 2),
+                CollectionRepair.DuplicateGroup("C", "P", 2)
+            ),
+            report.groups
+        )
+    }
+
+    @Test
+    fun reportIsEmptyWhenNoDuplicates() {
+        val report = CollectionRepair.report(listOf(row(1, "A"), row(2, "B"), row(3, "C", 1)))
+
+        assertTrue(report.groups.isEmpty())
+        assertEquals(0, report.extraRows)
+    }
 }

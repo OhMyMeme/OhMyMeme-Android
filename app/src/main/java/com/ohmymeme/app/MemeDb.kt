@@ -74,6 +74,10 @@ object NameSorter {
 object CollectionRepair {
     data class Row(val id: Long, val name: String, val parentId: Long?)
     data class Plan(val canonical: Map<Long, Long>, val duplicates: List<Long>)
+    data class DuplicateGroup(val name: String, val parentName: String?, val rows: Int)
+    data class Report(val groups: List<DuplicateGroup>) {
+        val extraRows: Int get() = groups.sumOf { it.rows - 1 }
+    }
 
     fun plan(rows: List<Row>): Plan {
         val byId = rows.associateBy { it.id }
@@ -111,6 +115,27 @@ object CollectionRepair {
         }
         duplicates.sort()
         return Plan(canonical, duplicates)
+    }
+
+    /** 只读汇总重复分组：groups 每个保留项一条，rows 为该组当前行数（含保留项） */
+    fun report(rows: List<Row>): Report {
+        val plan = plan(rows)
+        if (plan.duplicates.isEmpty()) return Report(emptyList())
+        val byId = rows.associateBy { it.id }
+        val duplicateByKeep = LinkedHashMap<Long, Int>()
+        for (dupId in plan.duplicates) {
+            val keepId = plan.canonical[dupId] ?: continue
+            duplicateByKeep[keepId] = (duplicateByKeep[keepId] ?: 0) + 1
+        }
+        val groups = ArrayList<DuplicateGroup>()
+        for ((keepId, duplicateRows) in duplicateByKeep) {
+            val kept = byId[keepId] ?: continue
+            val rawParent = kept.parentId?.takeIf { it != 0L }
+            val parent = rawParent?.let { byId[plan.canonical[it] ?: it] }
+            groups.add(DuplicateGroup(kept.name, parent?.name, duplicateRows + 1))
+        }
+        groups.sortWith(compareBy({ it.parentName ?: "" }, { it.name }))
+        return Report(groups)
     }
 
     private fun asciiLower(value: String): String {
@@ -253,7 +278,6 @@ class MemeDb(context: Context) {
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_recent_uses_at ON recent_uses(used_at)")
         migrateColumns()
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_memes_stego ON memes(stego_of_hash)")
-        repairDuplicateCollections()
     }
 
     private fun migrateColumns() {
@@ -278,55 +302,57 @@ class MemeDb(context: Context) {
         }
     }
 
-    /** 修复历史遗留的重复分组：按 (name, parent_id) 合并到 id 最小的一条并迁移成员/子分组 */
-    private fun repairDuplicateCollections() {
-        val hasZeroParent = db.rawQuery(
-            "SELECT 1 FROM collections WHERE parent_id=0 LIMIT 1",
-            null
-        ).use { it.moveToFirst() }
-        val hasDuplicates = db.rawQuery(
-            "SELECT 1 FROM collections GROUP BY name COLLATE NOCASE, IFNULL(parent_id, 0) " +
-                "HAVING COUNT(*) > 1 LIMIT 1",
-            null
-        ).use { it.moveToFirst() }
-        if (!hasZeroParent && !hasDuplicates) return
+    private fun loadCollectionRows(): List<CollectionRepair.Row> {
+        val rows = ArrayList<CollectionRepair.Row>()
+        db.rawQuery("SELECT id, name, parent_id FROM collections", null).use { cur ->
+            while (cur.moveToNext()) {
+                val parent = if (cur.isNull(2)) null else cur.getLong(2)
+                rows.add(CollectionRepair.Row(cur.getLong(0), cur.getString(1), parent))
+            }
+        }
+        return rows
+    }
+
+    /** 只读检测重复分组，不修改数据库；非空时需由调用方先备份再询问用户是否修复 */
+    fun duplicateCollections(): CollectionRepair.Report =
+        CollectionRepair.report(loadCollectionRows())
+
+    /** 合并历史重复分组并归一化根节点 parent_id，返回合并掉的重复行数 */
+    fun repairDuplicateCollections(): Int {
+        val rows = loadCollectionRows()
+        val plan = CollectionRepair.plan(rows)
+        val hasZeroParent = rows.any { it.parentId == 0L }
+        if (!hasZeroParent && plan.duplicates.isEmpty()) return 0
         db.beginTransaction()
         try {
             if (hasZeroParent) {
                 db.execSQL("UPDATE collections SET parent_id=NULL WHERE parent_id=0")
             }
-            if (hasDuplicates) {
-                val rows = ArrayList<CollectionRepair.Row>()
-                db.rawQuery("SELECT id, name, parent_id FROM collections", null).use { cur ->
-                    while (cur.moveToNext()) {
-                        val parent = if (cur.isNull(2)) null else cur.getLong(2)
-                        rows.add(CollectionRepair.Row(cur.getLong(0), cur.getString(1), parent))
-                    }
-                }
-                val plan = CollectionRepair.plan(rows)
-                for (dupId in plan.duplicates) {
-                    val keepId = plan.canonical[dupId] ?: continue
-                    db.execSQL(
-                        "INSERT OR IGNORE INTO meme_collections (meme_id, collection_id, sort_order) " +
-                            "SELECT meme_id, ?, sort_order FROM meme_collections WHERE collection_id=?",
-                        arrayOf(keepId.toString(), dupId.toString())
-                    )
-                    db.execSQL(
-                        "UPDATE collections SET parent_id=? WHERE parent_id=?",
-                        arrayOf(keepId.toString(), dupId.toString())
-                    )
-                    db.execSQL(
-                        "DELETE FROM meme_collections WHERE collection_id=?",
-                        arrayOf(dupId.toString())
-                    )
-                    db.execSQL("DELETE FROM collections WHERE id=?", arrayOf(dupId.toString()))
-                }
-                android.util.Log.d(TAG, "merged ${plan.duplicates.size} duplicate collections")
+            for (dupId in plan.duplicates) {
+                val keepId = plan.canonical[dupId] ?: continue
+                db.execSQL(
+                    "INSERT OR IGNORE INTO meme_collections (meme_id, collection_id, sort_order) " +
+                        "SELECT meme_id, ?, sort_order FROM meme_collections WHERE collection_id=?",
+                    arrayOf(keepId.toString(), dupId.toString())
+                )
+                db.execSQL(
+                    "UPDATE collections SET parent_id=? WHERE parent_id=?",
+                    arrayOf(keepId.toString(), dupId.toString())
+                )
+                db.execSQL(
+                    "DELETE FROM meme_collections WHERE collection_id=?",
+                    arrayOf(dupId.toString())
+                )
+                db.execSQL("DELETE FROM collections WHERE id=?", arrayOf(dupId.toString()))
             }
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
         }
+        if (plan.duplicates.isNotEmpty()) {
+            android.util.Log.d(TAG, "merged ${plan.duplicates.size} duplicate collections")
+        }
+        return plan.duplicates.size
     }
 
     fun addMeme(
