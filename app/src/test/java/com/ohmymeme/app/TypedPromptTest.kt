@@ -27,6 +27,89 @@ class TypedPromptTest {
     }
 
     @Test
+    fun standaloneEmotivePunctuationIsKeyword() {
+        assertEquals("？", TypedPrompt.tailQuery("？"))
+        assertEquals("！", TypedPrompt.tailQuery("！"))
+        assertEquals("?", TypedPrompt.tailQuery("?"))
+        assertEquals("!", TypedPrompt.tailQuery("!"))
+        assertEquals("…", TypedPrompt.tailQuery("…"))
+        assertEquals("...", TypedPrompt.tailQuery("..."))
+        assertEquals("..", TypedPrompt.tailQuery(".."))
+        assertEquals("。。。", TypedPrompt.tailQuery("。。。"))
+        assertEquals("．．", TypedPrompt.tailQuery("．．"))
+        assertEquals("～", TypedPrompt.tailQuery("～"))
+        assertEquals("？！", TypedPrompt.tailQuery("？！"))
+    }
+
+    @Test
+    fun punctuationAfterWordStillHidesSuggestion() {
+        assertEquals("", TypedPrompt.tailQuery("笑死我了！"))
+        assertEquals("", TypedPrompt.tailQuery("hello?"))
+        assertEquals("hello", TypedPrompt.tailQuery("hello"))
+        assertEquals("？", TypedPrompt.tailQuery("笑死我了，？"))
+        assertEquals("哈哈", TypedPrompt.tailQuery("笑死我了，哈哈"))
+    }
+
+    @Test
+    fun nonEmotivePunctuationDoesNotFallback() {
+        assertEquals("", TypedPrompt.tailQuery("笑死我了，"))
+        assertEquals("", TypedPrompt.tailSymbol("，"))
+        assertEquals("", TypedPrompt.tailSymbol("。"))
+        assertEquals("", TypedPrompt.tailSymbol("."))
+        assertEquals("", TypedPrompt.tailSymbol("、"))
+        assertEquals("", TypedPrompt.tailSymbol("hello "))
+        assertEquals("", TypedPrompt.tailSymbol("   "))
+    }
+
+    @Test
+    fun ellipsisNeedsAtLeastTwoDots() {
+        assertEquals("", TypedPrompt.tailSymbol("."))
+        assertEquals("..", TypedPrompt.tailSymbol(".."))
+        assertEquals("...", TypedPrompt.tailSymbol("..."))
+        assertEquals("。。", TypedPrompt.tailSymbol("。。"))
+        assertEquals("．．", TypedPrompt.tailSymbol("．．"))
+        assertEquals("．．．", TypedPrompt.tailSymbol("．．．"))
+        assertEquals("……", TypedPrompt.tailSymbol("……"))
+    }
+
+    @Test
+    fun overlongPunctuationKeepsTailWithinLimit() {
+        val run = "？".repeat(20)
+        val keyword = TypedPrompt.tailSymbol(run)
+        assertEquals(TypedPrompt.KEYWORD_MAX, keyword.length)
+        assertEquals("？".repeat(TypedPrompt.KEYWORD_MAX), keyword)
+        val mixed = "！？".repeat(20)
+        assertEquals(TypedPrompt.KEYWORD_MAX, TypedPrompt.tailSymbol(mixed).length)
+    }
+
+    @Test
+    fun emojiSymbolsAreAlreadyWordKeyword() {
+        // 表情符号不是 Unicode 标点，原本就能作为关键词
+        assertEquals("❓", TypedPrompt.tailQuery("❓"))
+        assertEquals("❗", TypedPrompt.tailQuery("❗"))
+    }
+
+    @Test
+    fun punctuationVariantsCoverFullAndHalfWidth() {
+        assertEquals(listOf("？", "?"), TypedPrompt.matchVariants("？"))
+        assertEquals(listOf("？？？", "？", "?"), TypedPrompt.matchVariants("？？？"))
+        assertEquals(listOf("！", "!"), TypedPrompt.matchVariants("！"))
+        assertEquals(listOf("～", "~"), TypedPrompt.matchVariants("～"))
+        assertEquals(
+            listOf("……", "…", "..", "...", "。。", "。。。", "．．", "．．．"),
+            TypedPrompt.matchVariants("……")
+        )
+        assertTrue(
+            TypedPrompt.matchVariants("…").containsAll(
+                listOf("…", "..", "...", "。。", "。。。", "．．", "．．．")
+            )
+        )
+        assertFalse(TypedPrompt.matchVariants("…").contains("."))
+        assertFalse(TypedPrompt.matchVariants("…").contains("。"))
+        assertEquals(listOf("hello"), TypedPrompt.matchVariants("hello"))
+    }
+
+    @Test
     fun trailingWhitespaceHidesKeyword() {
         assertEquals("", TypedPrompt.tailKeyword("hello "))
         assertEquals("", TypedPrompt.tailKeyword("你好　"))

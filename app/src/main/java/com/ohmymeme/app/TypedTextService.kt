@@ -183,7 +183,7 @@ class TypedTextService : AccessibilityService() {
         val text = eventText(e) ?: return
         inputTop = sourceTop(e)
         chatWindowId = e.windowId
-        val keyword = TypedPrompt.tailKeyword(text)
+        val keyword = TypedPrompt.tailQuery(text)
         android.util.Log.d(
             TAG,
             "text pkg=${target.pkg} len=${text.length} keywordLen=${keyword.length}"
@@ -324,7 +324,7 @@ class TypedTextService : AccessibilityService() {
     private fun runQuery(target: TypedPrompt.Target, keyword: String, gen: Int) {
         if (gen != generation) return
         val rows: List<Meme> = try {
-            MemeDb.get(this).search(keyword = keyword, limit = SUGGEST_LIMIT)
+            querySuggestions(keyword)
         } catch (ex: Exception) {
             android.util.Log.w(TAG, "query failed: $ex")
             main.post { if (gen == generation) hideOverlay("query-failed") }
@@ -343,6 +343,22 @@ class TypedTextService : AccessibilityService() {
             if (gen != generation) return@post
             showOverlay(target, keyword, items)
         }
+    }
+
+    /** 情绪标点会展开成全半角/省略号写法分别查，合并后按数据库顺序截断 */
+    private fun querySuggestions(keyword: String): List<Meme> {
+        val db = MemeDb.get(this)
+        val terms = TypedPrompt.matchVariants(keyword)
+        if (terms.size == 1) return db.search(keyword = terms[0], limit = SUGGEST_LIMIT)
+        val seen = LinkedHashMap<Long, Meme>()
+        for (term in terms) {
+            db.search(keyword = term, limit = SUGGEST_LIMIT).forEach { meme ->
+                if (!seen.containsKey(meme.id)) seen[meme.id] = meme
+            }
+        }
+        return seen.values
+            .sortedWith(compareBy<Meme> { it.sortOrder }.thenByDescending { it.updatedAt })
+            .take(SUGGEST_LIMIT)
     }
 
     private fun thumbOf(meme: Meme): Bitmap? = try {

@@ -84,7 +84,7 @@
 | `QuickTileService.kt` | 控制中心快捷磁贴（TileService） |
 | `TypedTextService.kt` | 悬浮联想无障碍服务（白名单：QQ/TIM/微信/Telegram；文本监听、浮窗生命周期、拖拽/分享分流） |
 | `SuggestionOverlay.kt` | 输入框上方推荐浮窗（右对齐 1~3 列、入场/交叉溶解/换列宽动画、手势判定） |
-| `TypedPrompt.kt` | 尾部关键词提取与目标应用能力表（纯 JVM，可单测） |
+| `TypedPrompt.kt` | 尾部关键词与情绪标点提取、标点变体匹配、目标应用能力表（纯 JVM，可单测） |
 | `res/drawable/ic_search_clear.xml` | 搜索框一键清空图标（两根细线垂直相交并整体旋转 45° 的 vector drawable） |
 
 搜索框一键清空：`MainActivity.setupSearch` 控制 `btn_search_clear` 随输入内容显隐，点击清空关键词并触发原有防抖刷新。
@@ -117,6 +117,7 @@ Android/data/com.ohmymeme.app/
 - `QqCacheImporterTest`（18 例）覆盖 QQ 缓存扫描/导入/转存
 - `CollectionRepairTest`（14 例）覆盖历史重复分组合并、重复组汇总与父级解析（同名同父/不同父、大小写、嵌套/循环/自引用父分组等）
 - `DedupeBackupTest`（3 例）覆盖去重备份文件名占位、保留最近 5 份与恢复列表排序
+- `TypedPromptTest`（20 例）覆盖尾部关键词、纯情绪标点提取、标点等价匹配、上限截断与目标应用能力
 
 ## 桌面端参考
 
