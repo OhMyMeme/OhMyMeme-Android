@@ -117,7 +117,7 @@ Android/data/com.ohmymeme.app/
 - `QqCacheImporterTest`（18 例）覆盖 QQ 缓存扫描/导入/转存
 - `CollectionRepairTest`（14 例）覆盖历史重复分组合并、重复组汇总与父级解析（同名同父/不同父、大小写、嵌套/循环/自引用父分组等）
 - `DedupeBackupTest`（3 例）覆盖去重备份文件名占位、保留最近 5 份与恢复列表排序
-- `TypedPromptTest`（19 例）覆盖尾部关键词、纯情绪标点提取、标点等价匹配与目标应用能力
+- `TypedPromptTest`（20 例）覆盖尾部关键词、纯情绪标点提取、标点等价匹配、上限截断与目标应用能力
 
 ## 桌面端参考
 

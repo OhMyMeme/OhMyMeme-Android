@@ -34,7 +34,9 @@ class TypedPromptTest {
         assertEquals("!", TypedPrompt.tailQuery("!"))
         assertEquals("…", TypedPrompt.tailQuery("…"))
         assertEquals("...", TypedPrompt.tailQuery("..."))
+        assertEquals("..", TypedPrompt.tailQuery(".."))
         assertEquals("。。。", TypedPrompt.tailQuery("。。。"))
+        assertEquals("．．", TypedPrompt.tailQuery("．．"))
         assertEquals("～", TypedPrompt.tailQuery("～"))
         assertEquals("？！", TypedPrompt.tailQuery("？！"))
     }
@@ -65,7 +67,19 @@ class TypedPromptTest {
         assertEquals("..", TypedPrompt.tailSymbol(".."))
         assertEquals("...", TypedPrompt.tailSymbol("..."))
         assertEquals("。。", TypedPrompt.tailSymbol("。。"))
+        assertEquals("．．", TypedPrompt.tailSymbol("．．"))
+        assertEquals("．．．", TypedPrompt.tailSymbol("．．．"))
         assertEquals("……", TypedPrompt.tailSymbol("……"))
+    }
+
+    @Test
+    fun overlongPunctuationKeepsTailWithinLimit() {
+        val run = "？".repeat(20)
+        val keyword = TypedPrompt.tailSymbol(run)
+        assertEquals(TypedPrompt.KEYWORD_MAX, keyword.length)
+        assertEquals("？".repeat(TypedPrompt.KEYWORD_MAX), keyword)
+        val mixed = "！？".repeat(20)
+        assertEquals(TypedPrompt.KEYWORD_MAX, TypedPrompt.tailSymbol(mixed).length)
     }
 
     @Test
@@ -82,9 +96,16 @@ class TypedPromptTest {
         assertEquals(listOf("！", "!"), TypedPrompt.matchVariants("！"))
         assertEquals(listOf("～", "~"), TypedPrompt.matchVariants("～"))
         assertEquals(
-            listOf("……", "…", "...", "。。。", "。"),
+            listOf("……", "…", "..", "...", "。。", "。。。", "．．", "．．．"),
             TypedPrompt.matchVariants("……")
         )
+        assertTrue(
+            TypedPrompt.matchVariants("…").containsAll(
+                listOf("…", "..", "...", "。。", "。。。", "．．", "．．．")
+            )
+        )
+        assertFalse(TypedPrompt.matchVariants("…").contains("."))
+        assertFalse(TypedPrompt.matchVariants("…").contains("。"))
         assertEquals(listOf("hello"), TypedPrompt.matchVariants("hello"))
     }
 

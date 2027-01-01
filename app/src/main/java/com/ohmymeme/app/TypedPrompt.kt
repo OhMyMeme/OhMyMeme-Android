@@ -27,6 +27,8 @@ object TypedPrompt {
     /** 有情绪表达作用的标点：问号、感叹号、省略号、波浪号（含常见全半角写法） */
     private const val EMOTIVE = "?？!！…~～"
     private const val ELLIPSIS = ".。．"
+    /** 省略号常见写法；查询时互通，不含单个句点，避免命中图片扩展名 */
+    private val ELLIPSIS_VARIANTS = listOf("…", "..", "...", "。。", "。。。", "．．", "．．．")
 
     /**
      * 取输入框全文的尾部关键词：从末尾向前截到空白或标点为止，超长只保留末尾。
@@ -40,12 +42,7 @@ object TypedPrompt {
         var start = trimmed.length
         while (start > 0 && !isBreak(trimmed[start - 1])) start--
         if (start >= trimmed.length) return ""
-        var tail = trimmed.substring(start)
-        // 按 Unicode 码点截断，12 个 emoji 或 12 个汉字都保留完整的 12 个字符
-        if (tail.codePointCount(0, tail.length) > KEYWORD_MAX) {
-            tail = tail.substring(tail.offsetByCodePoints(tail.length, -KEYWORD_MAX))
-        }
-        return tail
+        return capTail(trimmed.substring(start))
     }
 
     /** 悬浮联想的查询词：优先取词，末尾是纯情绪标点时回退到标点本身 */
@@ -56,7 +53,7 @@ object TypedPrompt {
 
     /**
      * 取末尾的情绪标点（如「？」「！！」「……」），仅当最后一段全是这类标点时返回。
-     * 问号/感叹号/波浪号任意长度；句点类至少两个才算省略号；其余情况返回空串。
+     * 问号/感叹号/波浪号任意长度；句点类至少两个才算省略号；超长只保留末尾 12 个码点。
      */
     fun tailSymbol(text: String): String {
         if (text.isEmpty()) return ""
@@ -70,7 +67,8 @@ object TypedPrompt {
         val run = trimmed.substring(start)
         val dots = run.count { it in ELLIPSIS }
         val hasEmotive = run.any { it in EMOTIVE }
-        return if (hasEmotive || dots >= 2) run else ""
+        if (!hasEmotive && dots < 2) return ""
+        return capTail(run)
     }
 
     /**
@@ -94,13 +92,18 @@ object TypedPrompt {
             terms.add("~")
         }
         if (keyword.any { it == '…' || it in ELLIPSIS }) {
-            terms.add("…")
-            terms.add("...")
-            terms.add("。。。")
-            terms.add("。")
+            terms.addAll(ELLIPSIS_VARIANTS)
         }
         return terms.toList()
     }
+
+    /** 按 Unicode 码点截断，保留末尾 12 个字符，不切断代理对 */
+    private fun capTail(tail: String): String =
+        if (tail.codePointCount(0, tail.length) > KEYWORD_MAX) {
+            tail.substring(tail.offsetByCodePoints(tail.length, -KEYWORD_MAX))
+        } else {
+            tail
+        }
 
     private fun isEmotiveChar(c: Char): Boolean = c in EMOTIVE || c in ELLIPSIS
 

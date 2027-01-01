@@ -345,7 +345,7 @@ class TypedTextService : AccessibilityService() {
         }
     }
 
-    /** 情绪标点会展开成全半角/重复写法分别查，合并去重后截断 */
+    /** 情绪标点会展开成全半角/省略号写法分别查，合并后按数据库顺序截断 */
     private fun querySuggestions(keyword: String): List<Meme> {
         val db = MemeDb.get(this)
         val terms = TypedPrompt.matchVariants(keyword)
@@ -355,9 +355,10 @@ class TypedTextService : AccessibilityService() {
             db.search(keyword = term, limit = SUGGEST_LIMIT).forEach { meme ->
                 if (!seen.containsKey(meme.id)) seen[meme.id] = meme
             }
-            if (seen.size >= SUGGEST_LIMIT) break
         }
-        return seen.values.take(SUGGEST_LIMIT)
+        return seen.values
+            .sortedWith(compareBy<Meme> { it.sortOrder }.thenByDescending { it.updatedAt })
+            .take(SUGGEST_LIMIT)
     }
 
     private fun thumbOf(meme: Meme): Bitmap? = try {
