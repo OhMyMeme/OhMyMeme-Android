@@ -24,10 +24,14 @@ object TypedPrompt {
     }
 
     private const val BREAKS = "，。！？、；：,.!?;:~～()（）[]【】{}<>《》\"'“”‘’…%_"
+    /** 有情绪表达作用的标点：问号、感叹号、省略号、波浪号（含常见全半角写法） */
+    private const val EMOTIVE = "?？!！…~～"
+    private const val ELLIPSIS = ".。．"
 
     /**
      * 取输入框全文的尾部关键词：从末尾向前截到空白或标点为止，超长只保留末尾。
      * 末尾是空白或标点（如「哈哈，」）或全空白时返回空串，调用方据此收缩浮窗。
+     * 纯情绪标点输入由 [tailSymbol] 处理。
      */
     fun tailKeyword(text: String): String {
         val trimmed = text.trimEnd()
@@ -43,6 +47,62 @@ object TypedPrompt {
         }
         return tail
     }
+
+    /** 悬浮联想的查询词：优先取词，末尾是纯情绪标点时回退到标点本身 */
+    fun tailQuery(text: String): String {
+        val word = tailKeyword(text)
+        return if (word.isNotEmpty()) word else tailSymbol(text)
+    }
+
+    /**
+     * 取末尾的情绪标点（如「？」「！！」「……」），仅当最后一段全是这类标点时返回。
+     * 问号/感叹号/波浪号任意长度；句点类至少两个才算省略号；其余情况返回空串。
+     */
+    fun tailSymbol(text: String): String {
+        if (text.isEmpty()) return ""
+        val trimmed = text.trimEnd()
+        if (trimmed.isEmpty() || trimmed.length != text.length) return ""
+        var start = trimmed.length
+        while (start > 0 && isEmotiveChar(trimmed[start - 1])) start--
+        if (start == trimmed.length) return ""
+        // 前面还有非分隔字符说明是「词 + 标点」，仍按原有语义收缩浮窗
+        if (start > 0 && !isBreak(trimmed[start - 1])) return ""
+        val run = trimmed.substring(start)
+        val dots = run.count { it in ELLIPSIS }
+        val hasEmotive = run.any { it in EMOTIVE }
+        return if (hasEmotive || dots >= 2) run else ""
+    }
+
+    /**
+     * 情绪标点的等价匹配词：原样之外补常见全半角与省略号写法，
+     * 例如「？？？」也能匹配只打了「？」的表情，省略号各写法互通。
+     */
+    fun matchVariants(keyword: String): List<String> {
+        if (keyword.isEmpty() || !keyword.all(::isEmotiveChar)) return listOf(keyword)
+        val terms = LinkedHashSet<String>()
+        terms.add(keyword)
+        if (keyword.any { it == '?' || it == '？' }) {
+            terms.add("？")
+            terms.add("?")
+        }
+        if (keyword.any { it == '!' || it == '！' }) {
+            terms.add("！")
+            terms.add("!")
+        }
+        if (keyword.any { it == '~' || it == '～' }) {
+            terms.add("～")
+            terms.add("~")
+        }
+        if (keyword.any { it == '…' || it in ELLIPSIS }) {
+            terms.add("…")
+            terms.add("...")
+            terms.add("。。。")
+            terms.add("。")
+        }
+        return terms.toList()
+    }
+
+    private fun isEmotiveChar(c: Char): Boolean = c in EMOTIVE || c in ELLIPSIS
 
     private fun isBreak(c: Char): Boolean =
         c.isWhitespace() || BREAKS.indexOf(c) >= 0 || isPunctuation(c)

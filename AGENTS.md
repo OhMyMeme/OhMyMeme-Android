@@ -23,9 +23,9 @@ ConfigStore + CryptoUtil ──► config.json（密钥 AES-GCM 加密）
 - minSdk 28 / targetSdk 36 / compileSdk 36
 
 ## 核心原则
-- **不重构桌面端** — 桌面端 `若用户提供了桌面端本地源码位置` 仅做最小必要修改；如需同步桌面端数据层逻辑，以 `database.py`/`config.py`/`webui.py` 为唯一事实来源
+- **不重构桌面端** — 仅做最小必要修改；需同步数据层逻辑时以 `database.py`/`config.py`/`webui.py` 为唯一事实来源
 - **存储结构对齐桌面端** — 表 schema、列名、重命名规则、缩略图命名、去重逻辑逐条对照，不得随意改动
-- **增改同步** — 新功能/新文件必须同步更新 `README.md`、`CONTRIBUTING.md` 和 `AGENTS.md`（用户可见改动进 README，构建/签名/CI 信息进 CONTRIBUTING，实现细节进 AGENTS）
+- **增改同步** — 新功能/新文件必须同步更新 `README.md`、`CONTRIBUTING.md` 和 `AGENTS.md`（README 用户向，CONTRIBUTING 构建向，AGENTS 实现向）
 - **无 emoji**（除非用户要求）
 - **代码风格** — 无冗余注释；数据库/网络 IO 用单线程 Executor，缩略图解码用受限线程池，`runOnUiThread` 回主线程更新 UI；Kotlin 按语言惯例写类型标注
 - 使用中文回答用户的问题（除非用户要求其他语言）
@@ -66,9 +66,9 @@ app/src/main/
     UpdateChecker.kt    # 版本更新检查（GitHub Releases API，24h TTL 启动自动检查）
     SetupGuideActivity.kt # 首次设置向导（5 步：欢迎/存储/复制/云同步/完成）
     QuickTileService.kt # 控制中心快捷磁贴（TileService，点击打开主界面）
-    TypedTextService.kt # 悬浮联想无障碍服务（白名单文本监听 + 浮窗 + 拖拽/分享分流）
+    TypedTextService.kt # 悬浮联想无障碍服务（白名单监听 + 浮窗 + 拖拽/分享）
     SuggestionOverlay.kt # 推荐浮窗（入场/退场动画、NOT_FOCUSABLE）
-    TypedPrompt.kt      # 尾部关键词 + 目标应用能力（纯 JVM，可单测）
+    TypedPrompt.kt      # 尾部关键词/情绪标点 + 目标应用能力（纯 JVM）
   res/
     layout/activity_main.xml / activity_settings.xml / activity_setup_guide.xml / item_* / dialog_tag_editor.xml / dialog_add_collection.xml / dialog_qq_import.xml
     values/colors.xml   # 暗色配色（slate 体系：bg #0D0D0F、card/surface #1A1A1F、fg #E2E8F0、fg_secondary #94A3B8、muted #8A94A8、border #2A2A32、accent #3B82F6、primary_strong #1D4ED8）
@@ -228,7 +228,7 @@ Android/data/com.ohmymeme.app/
 - `isOnMobileData` 经 `ConnectivityManager.activeNetwork` + `getNetworkCapabilities` 判 TRANSPORT_WIFI/CELLULAR；**必须声明 `android.permission.ACCESS_NETWORK_STATE`**（缺权限时该调用抛 `SecurityException`，会随 `onCreate` 直接崩溃）；方法内另捕获 `SecurityException` 按非移动网络降级（返回 false = 允许预取），保证启动不被网络状态查询中断
 
 ### 悬浮联想（输入框上方推荐）
-- **服务**：`TypedTextService` 只监听 QQ/TIM/微信/Telegram 的 `TYPE_VIEW_TEXT_CHANGED`（微信树被硬阻断但事件仍给全文）；`TypedPrompt.tailKeyword` 取尾部 12 字（空白/标点截断），180ms 防抖查 `MemeDb.search`，无命中直接隐藏；文本仅内存匹配不落盘
+- **服务**：`TypedTextService` 只监听 QQ/TIM/微信/Telegram 的 `TYPE_VIEW_TEXT_CHANGED`（微信树被阻断但仍给全文）；`TypedPrompt.tailQuery` 取尾部 12 字/纯情绪标点（含全半角/重复），180ms 防抖查 `MemeDb.search`，无命中直接隐藏；文本仅内存匹配不落盘
 - **浮窗**：`SuggestionOverlay`（`TYPE_APPLICATION_OVERLAY` + `FLAG_NOT_FOCUSABLE|FLAG_NOT_TOUCH_MODAL`，窗口 `WRAP_CONTENT` + `Gravity.END` 右对齐）不抢焦点；锚输入框上沿（否则输入法上沿 + 输入栏高度）；可见 1~3 列（按匹配数收缩，超出横向滑动），换列宽 180ms 动画、内容更新 100ms 交叉溶解，仅出现时做 200ms 上滑入场；仅聊天窗口离屏、文本为空或输入法收起时收起（文本清空延时 300ms）；单元移动超 8dp 即判定（竖向拖动、横向滚动），松手未移动即点击
 - **发送**：QQ/TIM 拖拽用 `cacheDir/overlay/` 文件的 FileProvider URI + `DRAG_FLAG_GLOBAL|GLOBAL_URI_READ`，显式 grantUriPermission（ColorOS 不派发），`DRAG_ENDED.result` 为真才 `recordUse`，拖回浮窗不计；关闭/自动隐藏都经服务作废在途查询，交叉溶解期间屏蔽操作；微信/Telegram 只接受点击 → `ACTION_SEND` + `setPackage`
 - **配置**：`overlay_enabled` / `overlay_app_*`；manifest 声明 `SYSTEM_ALERT_WINDOW`；设置页「悬浮联想」含状态提示与「开启权限」
